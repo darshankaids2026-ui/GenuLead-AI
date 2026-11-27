@@ -25,7 +25,7 @@ It is NOT a medical device: no diagnosis wording anywhere in code, UI or AI outp
 - Serial @115200: VIEW mode (table every 500 ms) / PLOT mode (`v`). Commands: t, v, r, z, d (I2C diagnostics), p, c (cloud status).
 - **`CLOUD_TARGET 2` (default since 2026-11-27)**: 50 Hz samples, 1 s batches to Supabase `sensor_batches` (compact arrays, seq numbers, thigh_ok/shank_ok, saturation counts). FSR values are untared newtons; the app calibrates.
 - Older modes, rows every 200 ms, batches of 10:
-  - `CLOUD_TARGET 1` -> backend `POST /api/ingest` with `X-Device-Key` (raw ADC heel/ball/toe + motion). **Current setting.**
+  - `CLOUD_TARGET 1` -> backend `POST /api/ingest` with `X-Device-Key` (raw ADC heel/ball/toe + motion).
   - `CLOUD_TARGET 0` -> Supabase REST `sensor_readings` with `apikey` header (publishable key only).
 - Fill in: WIFI_SSID, WIFI_PASSWORD, DEVICE_KEY (from backend `/manage`, board = esp32) or SUPABASE_KEY.
 
