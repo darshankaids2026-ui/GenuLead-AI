@@ -9,6 +9,8 @@ It is NOT a medical device: no diagnosis wording anywhere in code, UI or AI outp
 |---|---|
 | `backend/` | FastAPI backend (deployed on Render as `osteocare-api`, repo github.com/HariPrakashCIT/OA). **Live code is in `backend/app/`**. The root-level `.py` / `.ino` files in `backend/` are older duplicate uploads – don't edit them. |
 | `firmware/knee_tracker/` | Current ESP32 sketch (Arduino IDE): 3 FSRs + 2 MPU6050 via TCA9548A + Wi-Fi upload. |
+| `app/` | **Flutter Android app** (see `app/README.md`). Analysis in `app/lib/analysis/` (pure Dart, tested). Demo replay mode. |
+| `supabase/migrations/` | `20261127_001_gait_pipeline.sql`: `sensor_batches`, `gait_sessions`, `session_metrics`, `calibration`. |
 | `supabase/` | Direct-to-Supabase path: `supabase_setup.sql` (table `sensor_readings`), `website_setup.sql` (history RPC), `functions/ai-recommend` (Edge Function, Claude/OpenAI key in secrets), `live_view.html` (local live dashboard). |
 
 ## Hardware (final perfboard build)
@@ -21,7 +23,8 @@ It is NOT a medical device: no diagnosis wording anywhere in code, UI or AI outp
 - FSR -> force (N) via FSR402 conductance curve -> pressure kPa (area 1.70e-4 m²). Tare at boot (`t`). `FSR_FORCE_GAIN` = sensitivity.
 - MPU: DLPF 10 Hz, gyro deadband 1.5 dps, EMA smoothing, 1000-sample gyro calibration with stillness check, complementary filter for knee angle.
 - Serial @115200: VIEW mode (table every 500 ms) / PLOT mode (`v`). Commands: t, v, r, z, d (I2C diagnostics), p, c (cloud status).
-- Cloud upload on core 0 (FreeRTOS task), rows every 200 ms, batches of 10:
+- **`CLOUD_TARGET 2` (default since 2026-11-27)**: 50 Hz samples, 1 s batches to Supabase `sensor_batches` (compact arrays, seq numbers, thigh_ok/shank_ok, saturation counts). FSR values are untared newtons; the app calibrates.
+- Older modes, rows every 200 ms, batches of 10:
   - `CLOUD_TARGET 1` -> backend `POST /api/ingest` with `X-Device-Key` (raw ADC heel/ball/toe + motion). **Current setting.**
   - `CLOUD_TARGET 0` -> Supabase REST `sensor_readings` with `apikey` header (publishable key only).
 - Fill in: WIFI_SSID, WIFI_PASSWORD, DEVICE_KEY (from backend `/manage`, board = esp32) or SUPABASE_KEY.

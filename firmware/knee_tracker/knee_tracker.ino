@@ -13,8 +13,15 @@
  *   p  -> pause / resume the data stream (to read messages)
  *   c  -> show cloud (WiFi / Supabase) status
  *
- * CLOUD: rows are uploaded to the Supabase table "sensor_readings"
- * (run supabase_setup.sql first). Fill in WiFi + key below.
+ * CLOUD (default CLOUD_TARGET 2): samples are taken at 50 Hz and uploaded in
+ * ~1 s BATCHES to the Supabase table "sensor_batches" (run
+ * supabase/migrations/20261127_001_gait_pipeline.sql first). One row per batch:
+ *   {device_id, seq, recorded_at, t0_ms, sample_hz, n, thigh_ok, shank_ok,
+ *    fsr_sat:[h,b,t], dropped, samples:[[t_ms, heel, ball, toe,
+ *      thigh ax ay az gx gy gz, shank ax ay az gx gy gz], ...]}
+ * heel/ball/toe = untared FSR force estimate (N); the app applies its own
+ * calibration (zero offset + body-weight reference). Gyro = bias-removed deg/s.
+ * Fill in WiFi + key below.
  *
  * SINGLE-MPU MODE: if only one MPU6050 responds, it is treated as the SHANK
  * sensor and its values are shown in BOTH the Thigh and Shank rows.
@@ -69,7 +76,7 @@ const float FSR_AREA_M2     = 1.70e-4;
 // SENSITIVITY / CALIBRATION
 float FSR_FORCE_GAIN   = 1.0;   // multiply force: >1 more sensitive, <1 less sensitive
 float FSR_DEADBAND_N   = 0.5;   // forces below this (Newtons) read as 0 (kills noise)
-const int   FSR_OVERSAMPLE = 32; // ADC reads averaged per sample
+const int   FSR_OVERSAMPLE = 8;  // ADC reads averaged per sample (kept low so the loop runs > 50 Hz)
 const float FSR_SMOOTH     = 0.15;// EMA smoothing 0..1 (lower = smoother, slower)
 
 // ======================= MPU / ANGLE SETTINGS ==============================
@@ -93,8 +100,11 @@ const uint32_t PLOT_INTERVAL_MS = 50;
 
 // ======================= CLOUD (SUPABASE) ==================================
 #define ENABLE_CLOUD 1                      // 0 = no WiFi, Serial only
-// Where to send:  0 = Supabase table directly   1 = OsteoCare backend (/api/ingest -> reports)
-#define CLOUD_TARGET 1
+// Where to send:
+//   2 = Supabase "sensor_batches" (50 Hz, 1 s batches)  <- used by the Flutter app (default)
+//   1 = OsteoCare FastAPI backend (/api/ingest, 5 Hz rows -> reports)
+//   0 = Supabase "sensor_readings" directly (old 5 Hz rows)
+#define CLOUD_TARGET 2
 const char* BACKEND_URL    = "https://osteocare-api.onrender.com";
 const char* DEVICE_KEY     = "PASTE_DEVICE_KEY_FROM_MANAGE_PAGE";  // oc_... from /manage
 const char* WIFI_SSID      = "YOUR_WIFI_NAME";      // 2.4 GHz WiFi or phone hotspot
@@ -105,6 +115,12 @@ const char* SUPABASE_TABLE = "sensor_readings";
 const char* DEVICE_ID      = "esp32-leg-01";
 const uint32_t CLOUD_SAMPLE_MS = 200;   // one row every 200 ms  (5 rows per second)
 const int      CLOUD_BATCH     = 10;    // rows per upload       (one upload every ~2 s)
+// CLOUD_TARGET 2 (batched high-rate stream)
+const uint32_t SAMPLE_PERIOD_US = 20000; // 50 Hz
+const uint32_t BATCH_MS         = 1000;  // upload one batch per second
+const int      BATCH_MAX        = 100;   // samples per upload at most (catch-up after a slow POST)
+const int      SAMPLE_QUEUE_LEN = 400;   // ~8 s of buffering while WiFi is slow
+const char*    BATCH_TABLE      = "sensor_batches";
 
 // ======================= MPU6050 REGISTERS =================================
 #define MPU_PWR_MGMT_1   0x6B
@@ -136,6 +152,7 @@ struct Fsr {
   float mV      = 0;     // last pin voltage
   float rOhm    = 0;     // last FSR resistance
   float forceN  = 0;     // filtered force, Newtons
+  float rawN    = 0;     // untared, unfiltered force estimate (sent in batches)
   float kPa     = 0;     // pressure, kilopascal
   float peakKPa = 0;     // highest pressure since last reset
 };
@@ -153,6 +170,7 @@ uint32_t lastPrint  = 0;
 uint32_t lastRetry  = 0;
 uint32_t lastWarn   = 0;
 uint32_t lastCloud  = 0;
+uint32_t lastSampleUs = 0;
 bool     streaming  = true;
 
 // ============================================================================
@@ -478,7 +496,8 @@ float fsrForceFromR(float rOhm) {
 float fsrRawForce(Fsr& f) {
   f.mV   = fsrReadMilliVolts(f.pin);
   f.rOhm = fsrResistance(f.mV);
-  return fsrForceFromR(f.rOhm);
+  f.rawN = fsrForceFromR(f.rOhm) * FSR_FORCE_GAIN;
+  return f.rawN / FSR_FORCE_GAIN;
 }
 
 bool fsrSaturated(const Fsr& f) { return f.mV > 3050; }   // ESP32 ADC tops out ~3.1 V
@@ -651,8 +670,154 @@ void cloudTask(void*) {
   }
 }
 
+// ---------------------------------------------------------------------------
+//  CLOUD_TARGET 2: 50 Hz samples, uploaded as one JSON row per ~1 s batch
+// ---------------------------------------------------------------------------
+struct Sample {
+  uint32_t ms;                  // millis() when taken
+  float fsr[3];                 // untared force estimate N (heel, ball, toe)
+  float t[6], sh[6];            // ax ay az (g), gx gy gz (deg/s, bias removed)
+  uint8_t sat;                  // bit0 heel, bit1 ball, bit2 toe saturated
+  uint8_t mpuState;             // bit0 thigh ok, bit1 shank ok
+};
+QueueHandle_t sampleQueue = nullptr;
+volatile uint32_t samplesDropped = 0;
+uint32_t batchSeq = 0;
+
+// ISO time of a past millis() value, empty if NTP is not synced yet
+void timestampAt(uint32_t msThen, char* out, size_t n) {
+  struct timeval tv; gettimeofday(&tv, nullptr);
+  if (tv.tv_sec < 1700000000) { out[0] = 0; return; }
+  int64_t nowMs = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+  int64_t thenMs = nowMs - (int64_t)(millis() - msThen);
+  time_t sec = thenMs / 1000;
+  struct tm tmv; gmtime_r(&sec, &tmv);
+  snprintf(out, n, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
+           tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+           tmv.tm_hour, tmv.tm_min, tmv.tm_sec, (int)(thenMs % 1000));
+}
+
+void batchTask(void*) {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
+
+  WiFiClientSecure client;
+  client.setInsecure();                       // prototype: skip certificate check
+  HTTPClient http;
+  http.setReuse(true);                        // keep the TLS connection open between batches
+  http.setTimeout(8000);
+  String url = String(SUPABASE_URL) + "/rest/v1/" + BATCH_TABLE;
+  static Sample buf[BATCH_MAX];
+  uint32_t lastBegin = millis();
+  int lastPrintedCode = 0;
+  String body; body.reserve(BATCH_MAX * 140 + 400);
+
+  for (;;) {
+    wifiUp = (WiFi.status() == WL_CONNECTED);
+    if (!wifiUp) {
+      if (millis() - lastBegin > 15000) { lastBegin = millis(); WiFi.disconnect(); WiFi.begin(WIFI_SSID, WIFI_PASSWORD); }
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+    // Gather ~1 s of samples (more if we fell behind, up to BATCH_MAX)
+    if (xQueueReceive(sampleQueue, &buf[0], pdMS_TO_TICKS(3000)) != pdTRUE) continue;
+    int n = 1;
+    uint32_t start = millis();
+    while (n < BATCH_MAX) {
+      int32_t left = (int32_t)BATCH_MS - (int32_t)(millis() - start);
+      bool backlog = uxQueueMessagesWaiting(sampleQueue) > 0 && (buf[n - 1].ms - buf[0].ms) < BATCH_MS;
+      if (left <= 0 && !backlog) break;
+      if (xQueueReceive(sampleQueue, &buf[n], pdMS_TO_TICKS(left > 0 ? left : 0)) != pdTRUE) {
+        if (left <= 0) break; else continue;
+      }
+      n++;
+    }
+
+    int sat[3] = {0, 0, 0};
+    uint8_t mpuAnd = 0x03;
+    for (int i = 0; i < n; i++) {
+      for (int k = 0; k < 3; k++) if (buf[i].sat & (1 << k)) sat[k]++;
+      mpuAnd &= buf[i].mpuState;
+    }
+    char ts[32]; timestampAt(buf[0].ms, ts, sizeof(ts));
+    uint32_t dropped = samplesDropped; samplesDropped = 0;
+
+    body = "";
+    char head[360];
+    snprintf(head, sizeof(head),
+      "{\"device_id\":\"%s\",\"seq\":%lu,%s%s%s\"t0_ms\":%lu,\"sample_hz\":%.1f,\"n\":%d,"
+      "\"thigh_ok\":%s,\"shank_ok\":%s,\"fsr_sat\":[%d,%d,%d],\"dropped\":%lu,\"samples\":[",
+      DEVICE_ID, (unsigned long)batchSeq,
+      ts[0] ? "\"recorded_at\":\"" : "", ts, ts[0] ? "\"," : "",
+      (unsigned long)buf[0].ms, 1e6f / SAMPLE_PERIOD_US, n,
+      (mpuAnd & 1) ? "true" : "false", (mpuAnd & 2) ? "true" : "false",
+      sat[0], sat[1], sat[2], (unsigned long)dropped);
+    body += head;
+    char row[200];
+    for (int i = 0; i < n; i++) {
+      const Sample& s = buf[i];
+      snprintf(row, sizeof(row),
+        "%s[%lu,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f,%.3f,%.3f,%.3f,%.1f,%.1f,%.1f]",
+        i ? "," : "", (unsigned long)s.ms, s.fsr[0], s.fsr[1], s.fsr[2],
+        s.t[0], s.t[1], s.t[2], s.t[3], s.t[4], s.t[5],
+        s.sh[0], s.sh[1], s.sh[2], s.sh[3], s.sh[4], s.sh[5]);
+      body += row;
+    }
+    body += "]}";
+
+    int code = -1;
+    if (http.begin(client, url)) {
+      http.addHeader("Content-Type", "application/json");
+      http.addHeader("apikey", SUPABASE_KEY);
+      http.addHeader("Prefer", "return=minimal");
+      code = http.POST(body);
+      if (code == 201 || code == 200 || code == 204) {
+        rowsSent += n;
+        batchSeq++;
+      } else {
+        samplesDropped += n;                      // counted so the app's quality meter shows it
+        batchSeq++;                               // the gap in seq marks the lost batch
+        if (code != lastPrintedCode) {
+          Serial.printf("\n[CLOUD] Batch upload failed HTTP %d: %s\n", code,
+                        code > 0 ? http.getString().c_str() : http.errorToString(code).c_str());
+          if (code == 401) Serial.println(F("[CLOUD] -> wrong SUPABASE_KEY or missing insert policy"));
+          if (code == 404) Serial.println(F("[CLOUD] -> table not found: run the gait_pipeline migration"));
+          if (code == 400) Serial.println(F("[CLOUD] -> JSON does not match sensor_batches columns"));
+        }
+      }
+      if (code <= 0) http.end();                  // connection broken -> reopen next time
+    }
+    lastPrintedCode = code;
+    lastHttpCode = code;
+  }
+}
+
+void sampleBatchPush(const Mpu& T, const Mpu& S, bool thighOk, bool shankOk) {
+  if (!sampleQueue) return;
+  Sample s;
+  s.ms = millis();
+  s.sat = 0;
+  for (int k = 0; k < 3; k++) {
+    s.fsr[k] = fsrs[k].rawN;
+    if (fsrSaturated(fsrs[k])) s.sat |= (1 << k);
+  }
+  float tv[6] = {T.ax, T.ay, T.az, T.rgx, T.rgy, T.rgz};
+  float sv[6] = {S.ax, S.ay, S.az, S.rgx, S.rgy, S.rgz};
+  memcpy(s.t, tv, sizeof(tv)); memcpy(s.sh, sv, sizeof(sv));
+  s.mpuState = (thighOk ? 1 : 0) | (shankOk ? 2 : 0);
+  if (xQueueSend(sampleQueue, &s, 0) != pdTRUE) samplesDropped++;   // never block sensors
+}
+
 void cloudStart() {
 #if ENABLE_CLOUD
+#if CLOUD_TARGET == 2
+  sampleQueue = xQueueCreate(SAMPLE_QUEUE_LEN, sizeof(Sample));
+  xTaskCreatePinnedToCore(batchTask, "batch", 16384, nullptr, 1, nullptr, 0);   // core 0
+  Serial.printf("Cloud: connecting to WiFi \"%s\" -> %s (50 Hz batches)\n", WIFI_SSID, SUPABASE_URL);
+  return;
+#endif
   rowQueue = xQueueCreate(60, sizeof(Row));
   xTaskCreatePinnedToCore(cloudTask, "cloud", 12288, nullptr, 1, nullptr, 0);  // core 0
   Serial.printf("Cloud: connecting to WiFi \"%s\" -> %s\n", WIFI_SSID,
@@ -683,7 +848,7 @@ void printCloudStatus() {
 #if ENABLE_CLOUD
   Serial.printf("Cloud: WiFi %s | rows sent %lu | dropped %lu | last HTTP %d%s\n",
                 wifiUp ? "OK" : "connecting...", (unsigned long)rowsSent,
-                (unsigned long)rowsDropped, lastHttpCode,
+                (unsigned long)(rowsDropped + samplesDropped), lastHttpCode,
                 (lastHttpCode == 201 || lastHttpCode == 200) ? " (OK)" : "");
 #else
   Serial.println(F("Cloud: disabled (ENABLE_CLOUD 0)"));
@@ -762,6 +927,7 @@ void setup() {
   Serial.println(F("Ready. Commands: v=view/plot  t=tare  r=reset peaks  z=zero knee  d=diagnostics  p=pause\n"));
 
   lastMicros = micros();
+  lastSampleUs = micros();
 }
 
 void loop() {
@@ -813,11 +979,25 @@ void loop() {
   else if (single)   // estimate from one segment's tilt (assumes other segment stays still)
     knee = fabsf(working.angle - working.zero);
 
-  // Send a row to Supabase every CLOUD_SAMPLE_MS (handled on the other CPU core)
+#if CLOUD_TARGET == 2
+  // 50 Hz fixed-rate sample for the batch uploader (handled on the other CPU core).
+  // In single-MPU mode the working sensor is the shank (SINGLE_MPU_ON_SHANK); the app
+  // reads thigh_ok/shank_ok and falls back to a shank-only knee estimate.
+  if (micros() - lastSampleUs >= SAMPLE_PERIOD_US) {
+    lastSampleUs += SAMPLE_PERIOD_US;
+    if (micros() - lastSampleUs > 5 * SAMPLE_PERIOD_US) lastSampleUs = micros();  // resync after a stall
+    bool both = thigh.ok && shank.ok;
+    bool thighOk = both || (single && !SINGLE_MPU_ON_SHANK);
+    bool shankOk = both || (single && SINGLE_MPU_ON_SHANK);
+    sampleBatchPush(T, S, thighOk, shankOk);
+  }
+#else
+  // Send a row every CLOUD_SAMPLE_MS (handled on the other CPU core)
   if (millis() - lastCloud >= CLOUD_SAMPLE_MS) {
     lastCloud = millis();
     cloudPush(T, S, knee, single);
   }
+#endif
 
   uint32_t interval = viewMode ? VIEW_INTERVAL_MS : PLOT_INTERVAL_MS;
   if (streaming && millis() - lastPrint >= interval) {

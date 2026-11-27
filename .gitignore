@@ -1,0 +1,4 @@
+.env
+*.env
+app/build/
+app/.dart_tool/
