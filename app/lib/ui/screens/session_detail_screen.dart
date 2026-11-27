@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -491,7 +493,8 @@ class _CycleChart extends StatelessWidget {
         minX: 0,
         maxX: 100,
         minY: -10,
-        maxY: (top / 10).ceil() * 10 + 10,
+        maxY: normalBand ? math.max(80.0, (top / 10).ceil() * 10 + 10) : (top / 10).ceil() * 10 + 10,
+        clipData: const FlClipData.all(),
         lineTouchData: const LineTouchData(enabled: false),
         borderData: FlBorderData(show: false),
         gridData: FlGridData(
