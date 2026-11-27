@@ -4,9 +4,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'data/app_config.dart';
 import 'state/providers.dart';
+import 'ui/screens/advice_screen.dart';
 import 'ui/screens/calibration_screen.dart';
+import 'ui/screens/history_screen.dart';
 import 'ui/screens/live_screen.dart';
 import 'ui/screens/settings_screen.dart';
+import 'ui/screens/tests_screen.dart';
 import 'ui/theme.dart';
 
 Future<void> main() async {
@@ -48,8 +51,15 @@ class _AppShellState extends ConsumerState<AppShell> {
   Widget build(BuildContext context) {
     void go(int i) => setState(() => _tab = i);
     final pages = [
-      LiveScreen(onCalibrate: () => go(1), onSettings: () => go(2)),
-      const CalibrationScreen(),
+      LiveScreen(
+        onCalibrate: () => Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => Scaffold(appBar: AppBar(), body: const CalibrationScreen()),
+        )),
+        onSettings: () => go(4),
+      ),
+      const TestsScreen(),
+      const HistoryScreen(),
+      const AdviceScreen(),
       const SettingsScreen(),
     ];
     return Scaffold(
@@ -59,8 +69,10 @@ class _AppShellState extends ConsumerState<AppShell> {
         onDestinationSelected: go,
         destinations: const [
           NavigationDestination(icon: Icon(Icons.monitor_heart_outlined), selectedIcon: Icon(Icons.monitor_heart), label: 'Live'),
-          NavigationDestination(icon: Icon(Icons.tune_outlined), selectedIcon: Icon(Icons.tune), label: 'Calibrate'),
-          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Settings'),
+          NavigationDestination(icon: Icon(Icons.checklist_outlined), selectedIcon: Icon(Icons.checklist), label: 'Tests'),
+          NavigationDestination(icon: Icon(Icons.insights_outlined), selectedIcon: Icon(Icons.insights), label: 'History'),
+          NavigationDestination(icon: Icon(Icons.auto_awesome_outlined), selectedIcon: Icon(Icons.auto_awesome), label: 'AI Advice'),
+          NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Profile'),
         ],
       ),
     );

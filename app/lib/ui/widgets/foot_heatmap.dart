@@ -10,11 +10,15 @@ class FootHeatmap extends StatelessWidget {
   final List<double> pct; // heel, ball, toe
   final bool showCop;
   final bool showLabels;
+
+  /// Optional CoP trajectory as [heel, ball, toe] load triples (drawn as a line).
+  final List<List<double>>? copPath;
   const FootHeatmap({
     super.key,
     required this.pct,
     this.showCop = true,
     this.showLabels = true,
+    this.copPath,
   });
 
   @override
@@ -26,7 +30,7 @@ class FootHeatmap extends StatelessWidget {
       child: AspectRatio(
         aspectRatio: (showLabels ? 140 : 100) / 240,
         child: CustomPaint(
-          painter: _FootPainter(pct, c, showCop, showLabels, context.text.labelSmall!),
+          painter: _FootPainter(pct, c, showCop, showLabels, context.text.labelSmall!, copPath),
         ),
       ),
     );
@@ -38,7 +42,18 @@ class _FootPainter extends CustomPainter {
   final OcColors c;
   final bool showCop, showLabels;
   final TextStyle labelStyle;
-  _FootPainter(this.pct, this.c, this.showCop, this.showLabels, this.labelStyle);
+  final List<List<double>>? copPath;
+  _FootPainter(this.pct, this.c, this.showCop, this.showLabels, this.labelStyle, this.copPath);
+
+  static Offset? _cop(List<double> p) {
+    final total = p[0] + p[1] + p[2];
+    if (total <= 0) return null;
+    var o = Offset.zero;
+    for (var k = 0; k < 3; k++) {
+      o += zones[k] * (p[k] / total);
+    }
+    return o;
+  }
 
   // Zone centres in the 100 x 240 design box.
   static const zones = [Offset(50, 206), Offset(31, 70), Offset(34, 24)];
@@ -92,6 +107,24 @@ class _FootPainter extends CustomPainter {
         ..color = c.inkSoft.withValues(alpha: 0.6),
     );
 
+    final path = copPath;
+    if (path != null && path.length > 1) {
+      final pts = path.map(_cop).whereType<Offset>().toList();
+      final line = Path()..moveTo(pts.first.dx, pts.first.dy);
+      for (final p in pts.skip(1)) {
+        line.lineTo(p.dx, p.dy);
+      }
+      canvas.drawPath(
+        line,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2
+          ..strokeCap = StrokeCap.round
+          ..color = c.ink,
+      );
+      canvas.drawCircle(pts.first, 3, Paint()..color = c.good);
+      canvas.drawCircle(pts.last, 3, Paint()..color = c.alert);
+    }
     final total = pct[0] + pct[1] + pct[2];
     if (showCop && total > 5) {
       var p = Offset.zero;

@@ -111,6 +111,9 @@ class LiveAnalyzer {
   /// Times (s) of confirmed strides (heel strikes) of the instrumented leg.
   final List<double> strideTimes = [];
 
+  /// Strides since this analyzer started (not reduced by [trimHistory]).
+  int totalStrides = 0;
+
   int? _t0Ms;
   int? _lastMs;
   double _tOffset = 0;
@@ -283,6 +286,7 @@ class LiveAnalyzer {
     if (t - _lastStrideT < kMinStrideSeconds) return;
     _lastStrideT = t;
     strideTimes.add(t);
+    totalStrides++;
   }
 
   void _updateWindow(double t, List<double> pct) {
@@ -355,8 +359,8 @@ class LiveAnalyzer {
       kneeIsEstimate: !thighOk,
       thighPitch: p.thighPitch,
       shankPitch: p.shankPitch,
-      steps: strideTimes.length * kStepsPerStride,
-      strides: strideTimes.length,
+      steps: totalStrides * kStepsPerStride,
+      strides: totalStrides,
       cadence: cadence,
       dominant: _dominant,
       rollingShares: s,
@@ -367,6 +371,18 @@ class LiveAnalyzer {
           ? _overZone
           : null,
     );
+  }
+
+  /// Drops buffered samples older than [keepSeconds] (for always-on live use).
+  void trimHistory(double keepSeconds) {
+    if (session.isEmpty) return;
+    final cut = session.last.t - keepSeconds;
+    var i = 0;
+    while (i < session.length && session[i].t < cut) {
+      i++;
+    }
+    if (i > 0) session.removeRange(0, i);
+    strideTimes.removeWhere((x) => x < cut);
   }
 
   /// Samples from the last [seconds] for live charts.

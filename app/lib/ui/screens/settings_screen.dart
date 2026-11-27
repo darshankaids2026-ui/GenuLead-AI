@@ -6,6 +6,7 @@ import '../../data/app_config.dart';
 import '../../state/providers.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'calibration_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
@@ -17,6 +18,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   late final TextEditingController _device;
   late final TextEditingController _url;
   late final TextEditingController _key;
+  late final TextEditingController _pName;
+  late final TextEditingController _pInfo;
   final _email = TextEditingController();
   final _password = TextEditingController();
   String? _authMsg;
@@ -29,11 +32,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _device = TextEditingController(text: ref.read(settingsProvider).deviceId);
     _url = TextEditingController(text: p.getString('supabase_url') ?? '');
     _key = TextEditingController(text: p.getString('supabase_key') ?? '');
+    _pName = TextEditingController(text: p.getString('patient_name') ?? '');
+    _pInfo = TextEditingController(text: p.getString('patient_info') ?? '');
   }
 
   @override
   void dispose() {
-    for (final c in [_device, _url, _key, _email, _password]) {
+    for (final c in [_device, _url, _key, _email, _password, _pName, _pInfo]) {
       c.dispose();
     }
     super.dispose();
@@ -84,7 +89,59 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
         children: [
-          Text('Settings', style: context.text.displaySmall),
+          Text('Profile', style: context.text.displaySmall),
+          const SizedBox(height: 20),
+          const SectionLabel('View'),
+          const SizedBox(height: 8),
+          SegmentedButton<AppRole>(
+            segments: const [
+              ButtonSegment(value: AppRole.user, label: Text('Simple'), icon: Icon(Icons.person_outline)),
+              ButtonSegment(value: AppRole.doctor, label: Text('Doctor'), icon: Icon(Icons.medical_services_outlined)),
+            ],
+            selected: {settings.role},
+            onSelectionChanged: (v) => n.setRole(v.first),
+            style: SegmentedButton.styleFrom(
+              selectedBackgroundColor: c.ink,
+              selectedForegroundColor: c.bg,
+              foregroundColor: c.inkSoft,
+              side: BorderSide(color: c.line),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            settings.role == AppRole.doctor
+                ? 'Doctor view shows every metric with reference ranges, gait-cycle charts and comparisons.'
+                : 'Simple view uses plain language and big visuals.',
+            style: context.text.bodySmall,
+          ),
+          const SizedBox(height: 20),
+          const SectionLabel('Calibration'),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => Scaffold(appBar: AppBar(), body: const CalibrationScreen()),
+            )),
+            icon: const Icon(Icons.tune),
+            label: const Text('Calibrate sensors'),
+          ),
+          const SizedBox(height: 20),
+          const SectionLabel('Patient details (for PDF reports)'),
+          const SizedBox(height: 8),
+          OcCard(
+            child: Column(children: [
+              TextField(
+                controller: _pName,
+                decoration: const InputDecoration(labelText: 'Name'),
+                onChanged: (v) => ref.read(prefsProvider).setString('patient_name', v.trim()),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _pInfo,
+                decoration: const InputDecoration(labelText: 'Age, side, notes (optional)'),
+                onChanged: (v) => ref.read(prefsProvider).setString('patient_info', v.trim()),
+              ),
+            ]),
+          ),
           const SizedBox(height: 20),
           const SectionLabel('Data source'),
           const SizedBox(height: 8),

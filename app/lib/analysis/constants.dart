@@ -48,7 +48,7 @@ const double kNormalHeelSharePct = 50;
 
 /// Forefoot:rearfoot ratio range treated as balanced during walking.
 const double kForeRearRatioLow = 0.6;
-const double kForeRearRatioHigh = 1.6;
+const double kForeRearRatioHigh = 2.0;
 
 /// Centre-of-pressure coordinates of each sensor on a normalised foot
 /// (x = heel->toe 0..1, y = medial(+)/lateral(-)). Change if the insole differs.
@@ -156,3 +156,148 @@ const double kCalibStillMaxStdDps = 2.5;
 /// Standing on the sensor foot must raise the summed FSR signal by at least this
 /// many (firmware) newtons over the lifted zero, otherwise the sensor is not loaded.
 const double kCalibMinBodyRefN = 5;
+
+// ---------------------------------------------------------------------------
+// Gait events and per-stride metrics (P1)
+// ---------------------------------------------------------------------------
+
+/// A single zone counts as loaded above this % BW (foot flat / heel off / strike pattern).
+const double kZoneOnPct = 8;
+
+/// A zone counts as unloaded below this % BW (heel off).
+const double kZoneOffPct = 5;
+
+/// Strides shorter / longer than this (s) are rejected as not walking.
+const double kStrideMinSeconds = 0.6;
+const double kStrideMaxSeconds = 2.5;
+
+/// Normal stance / swing split of a stride (% of stride): ~60 / 40.
+const double kStanceNormalLow = 56;
+const double kStanceNormalHigh = 64;
+
+/// Peak swing knee flexion, normal ~60-70 deg (Perry & Burnfield).
+const double kSwingFlexionNormalLow = 60;
+const double kSwingFlexionNormalHigh = 70;
+
+/// Below this peak swing flexion the gait is flagged as stiff-knee.
+const double kStiffKneeSwingDeg = 45;
+
+/// Heel-strike impact window after initial contact (s).
+const double kImpactWindowSeconds = 0.1;
+
+/// Peak shank acceleration at contact above this (g) = high impact.
+const double kHighImpactG = 3.0;
+
+/// Heel loading rate above this (% BW per second) = high loading rate.
+/// FSR-relative, prototype value; normal synthetic walking gives ~400-800.
+const double kHighLoadingRatePctPerS = 1500;
+
+/// Knee wobble (RMS shank frontal-plane angular velocity in stance, deg/s).
+const double kWobbleHighDps = 10;
+
+/// Stride-time variability: CV above this (%) is flagged.
+const double kStrideCvHighPct = 5;
+
+/// Strike pattern: if heel and ball cross kZoneOnPct within this time (s), "midfoot".
+const double kMidfootStrikeWindowSeconds = 0.03;
+
+/// Shank-swing stride-length model: stride = 2 * L * sin(shank range / 2) * gain.
+/// L = leg length (m); gain is empirical. Tune against a measured 10 m walk.
+const double kLegLengthM = 0.9;
+const double kStrideLengthGain = 1.5;
+
+/// Fatigue: compare first vs last third of the session.
+const int kFatigueMinStrides = 9;
+const double kFatigueRomDropPct = 10;
+const double kFatigueCadenceDropPct = 8;
+const double kFatigueImpactRisePct = 15;
+
+/// Points per normalised gait cycle (0..100 %).
+const int kCyclePoints = 101;
+
+// ---------------------------------------------------------------------------
+// Activity recognition (rule based)
+// ---------------------------------------------------------------------------
+
+/// Window used to label the current activity (s).
+const double kActivityWindowSeconds = 4;
+
+/// Thigh pitch above this (deg from standing) and still = sitting.
+const double kSittingThighDeg = 55;
+
+/// Shank gyro RMS above this (deg/s) = moving.
+const double kMovingGyroRmsDps = 35;
+
+/// Peak knee flexion in the window above this = stairs (stair gait needs ~85-100 deg).
+const double kStairsKneeDeg = 85;
+
+// ---------------------------------------------------------------------------
+// Static balance
+// ---------------------------------------------------------------------------
+
+/// CoP is expressed in % of foot length (foot coordinates x 100).
+/// 95 % confidence ellipse sway area above this (% foot length ^2) = poor balance.
+const double kSwayAreaHigh = 40;
+
+/// CoP standard deviation (either axis) above this (% foot length) = poor balance.
+const double kCopSdHigh = 4;
+
+/// Single-leg stance shorter than this (s) is flagged (adults 60-69 typically > 20 s).
+const double kSingleLegMinSeconds = 10;
+
+// ---------------------------------------------------------------------------
+// Gait Quality Score (0-100)
+// ---------------------------------------------------------------------------
+
+/// Sub-score weights (sum to 1).
+const double kScoreWeightRom = 0.30;
+const double kScoreWeightLoading = 0.20;
+const double kScoreWeightConsistency = 0.20;
+const double kScoreWeightStability = 0.15;
+const double kScoreWeightImpact = 0.15;
+
+/// Traffic light: score >= green is green, >= amber is amber, else red.
+const double kScoreGreen = 75;
+const double kScoreAmber = 50;
+
+/// Sub-score ramps: value at which the sub-score is 0 and 100.
+const double kRomScoreZeroDeg = 30, kRomScoreFullDeg = 60;
+const double kCvScoreFullPct = 3, kCvScoreZeroPct = 10;
+const double kWobbleScoreFullDps = 6, kWobbleScoreZeroDps = 25;
+const double kImpactScoreFullG = 2.5, kImpactScoreZeroG = 4.5;
+
+/// Live dashboard score uses the last this-many seconds.
+const double kLiveScoreWindowSeconds = 60;
+
+/// Minimum strides before a score is shown.
+const int kScoreMinStrides = 4;
+
+// ---------------------------------------------------------------------------
+// Guided tests (P2)
+// ---------------------------------------------------------------------------
+
+/// Chair stand: thigh pitch above this = seated, below the other = standing.
+const double kChairSeatedThighDeg = 60;
+const double kChairStandingThighDeg = 20;
+
+/// Chair stand fallback without a thigh sensor: foot load (% BW) seated / standing.
+const double kChairSeatedLoadPct = 30;
+const double kChairStandingLoadPct = 40;
+
+/// 30-second chair stand: fewer stands than this is flagged (CDC STEADI uses
+/// age-specific norms, e.g. < 12 for 60-64 year-olds; this is a single cut-off).
+const int kChairStandLowReps = 12;
+
+/// TUG: slower than this (s) is flagged (common screening cut-off 12 s).
+const double kTugSlowSeconds = 12;
+
+/// ROM test: active knee flexion below this (deg) and extension deficit above
+/// this (deg) are flagged.
+const double kRomFlexionLowDeg = 120;
+const double kRomExtensionDeficitDeg = 5;
+
+/// Single-leg balance: total load below this % BW means the other foot touched down.
+const double kBalanceTouchdownPct = 70;
+
+/// Single-leg balance test length (s).
+const double kBalanceTestSeconds = 30;

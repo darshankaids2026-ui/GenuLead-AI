@@ -1,0 +1,35 @@
+# Builds and tests the Flutter app, and uploads a debug APK you can install.
+# Supabase settings come from repository secrets (Settings -> Secrets -> Actions):
+#   SUPABASE_URL, SUPABASE_ANON_KEY  (publishable key only, never service_role)
+name: app-apk
+on:
+  push:
+    paths: ['app/**', '.github/workflows/app-apk.yml']
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - run: >
+          flutter build apk --release
+          --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
+          --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: osteocare-apk
+          path: app/build/app/outputs/flutter-apk/app-release.apk

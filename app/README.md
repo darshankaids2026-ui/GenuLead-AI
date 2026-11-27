@@ -24,6 +24,34 @@ flutter run --dart-define=SUPABASE_URL=https://xxxx.supabase.co \
 The URL and key can also be typed in **Settings** (restart the app after saving).
 Never put the service_role / secret key in the app or firmware.
 
+## What's in the app
+
+| Tab | Simple view | Doctor view |
+|---|---|---|
+| **Live** | Gait score ring (last minute), foot heatmap, knee gauge, dominant zone, steps, cadence, activity, plain-language alerts, **Record walk**, **AI advice** | same |
+| **Tests** | Guided 30-s chair stand, Timed Up-and-Go, knee ROM, single-leg balance, with countdowns, auto-measured, saved with history | same |
+| **History** | Today vs step goal, weekly steps + score chart, session list | session detail adds: all metrics with reference ranges (out-of-range highlighted), knee gait-cycle mean ± SD, pressure-time curves, CoP path, clinical flags, fatigue, baseline vs follow-up |
+| **AI Advice** | Cards: summary, concerns, exercises, habits, footwear, see-a-doctor, disclaimer | same |
+| **Profile** | Simple / Doctor switch, calibration, patient details (PDF), data source, Supabase, sign-in | same |
+
+Every session has **PDF report** and **CSV data** (computed metrics + raw 50 Hz samples) export.
+
+## AI advice
+
+The app calls the `ai-recommend` Edge Function with `schema: "v2"` and **only summary
+metrics + flags** (never raw samples). It replies with
+`{summary, concerns[], exercises[], lifestyle_tips[], footwear_tips[], see_doctor, reason}`.
+The system prompt says: screening tool, never diagnose, recommend a doctor when red flags
+persist (the app sends how many of the last 5 sessions had each flag).
+Deploy: `supabase functions deploy ai-recommend --no-verify-jwt` and set the
+`ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`) secret. Without it, the app shows built-in tips
+labelled "AI not connected".
+
+## Build an APK without installing anything
+
+`.github/workflows/app-apk.yml` builds, tests and uploads an installable APK on every push
+that touches `app/`. Add `SUPABASE_URL` and `SUPABASE_ANON_KEY` as repository secrets.
+
 ## One-time Supabase setup
 
 1. SQL Editor: run `supabase/supabase_setup.sql`, `supabase/website_setup.sql` (if not done),
@@ -50,10 +78,13 @@ and `DEVICE_ID` (must match the Device ID in the app's Settings).
 | `lib/analysis/models.dart` | Sample / batch / calibration types, firmware row parsing |
 | `lib/analysis/signal.dart` | Moving average, FSR → % body weight, complementary filter, CoP |
 | `lib/analysis/live_analyzer.dart` | Streaming analysis: knee angle, contact, steps, cadence, dominant zone, overload |
+| `lib/analysis/session_analysis.dart` | Gait events, per-stride metrics, gait-cycle curves, balance, fatigue, activity, flags, Gait Quality Score |
+| `lib/analysis/guided_tests.dart` | Chair-stand count, TUG timing, ROM, single-leg balance |
+| `lib/analysis/reference_ranges.dart` | Doctor table rows + reference ranges |
 | `lib/analysis/calibration.dart` | 4-step calibration capture + validation |
 | `lib/analysis/quality.dart` | Packet loss, real sample rate, saturation, sensor health |
 | `lib/analysis/synthetic.dart` | Synthetic gait generator (tests + demo CSVs) |
-| `lib/data/` | Demo CSV replay, Supabase realtime source, calibration storage |
+| `lib/data/` | Demo replay, Supabase realtime, calibration + session storage, AI service, PDF/CSV export |
 | `lib/state/providers.dart` | Riverpod state; plays each 1 s batch out at 50 Hz for smooth UI |
 | `lib/ui/` | "Clinical Calm" black + beige theme, screens, heatmap, knee gauge |
 | `assets/demo/` | Demo recordings (regenerate: `dart run tool/gen_demo.dart`) |

@@ -4,11 +4,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../analysis/models.dart';
+import '../../analysis/session_analysis.dart';
+import '../../data/session_models.dart';
 import '../../state/providers.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import '../widgets/foot_heatmap.dart';
 import '../widgets/knee_gauge.dart';
+import '../widgets/score_ring.dart';
+import 'advice_screen.dart';
+import 'session_detail_screen.dart';
 
 class LiveScreen extends ConsumerWidget {
   final VoidCallback onCalibrate;
@@ -38,6 +43,14 @@ class LiveScreen extends ConsumerWidget {
           },
           color: c.watch,
           icon: Icons.warning_amber_rounded,
+        ),
+      for (final f in (live.rolling?.flags ?? const <GaitFlag>[])
+          .where((f) => f.severity != FlagSeverity.info)
+          .take(2))
+        AlertStrip(
+          text: f.userText,
+          color: f.severity == FlagSeverity.alert ? c.alert : c.watch,
+          icon: Icons.lightbulb_outline,
         ),
       if (s.kneeIsEstimate && !live.needsCalibration)
         AlertStrip(
@@ -86,6 +99,8 @@ class LiveScreen extends ConsumerWidget {
           if (live.needsCalibration)
             _CalibrateFirst(onCalibrate: onCalibrate)
           else ...[
+            _ScoreCard(live: live),
+            const SizedBox(height: 12),
             _HeroCard(live: live),
             const SizedBox(height: 12),
             _DominantCard(live: live),
@@ -95,8 +110,8 @@ class LiveScreen extends ConsumerWidget {
                 Expanded(
                   child: MetricTile(
                     label: 'Steps',
-                    value: '${s.steps}',
-                    caption: 'this session',
+                    value: '${live.recordingSnapshot?.steps ?? s.steps}',
+                    caption: live.recording ? 'this recording' : 'since opening',
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -255,4 +270,170 @@ class _CalibrateFirst extends StatelessWidget {
       ],
     ),
   );
+}
+
+
+class _ScoreCard extends ConsumerWidget {
+  final LiveState live;
+  const _ScoreCard({required this.live});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final score = live.rolling?.score;
+    final st = score?.status;
+    return OcCard(
+      child: Column(
+        children: [
+          Row(
+            children: [
+              ScoreRing(score: score?.total),
+              const SizedBox(width: 18),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    StatusPill(st),
+                    const SizedBox(height: 10),
+                    Text(
+                      score == null
+                          ? 'Walk for half a minute to see your score.'
+                          : 'Based on your last minute of walking.',
+                      style: context.text.bodyMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Icon(Icons.directions_walk, size: 16, color: context.oc.inkSoft),
+                        const SizedBox(width: 6),
+                        Text(live.activity.label, style: context.text.titleSmall),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const _RecordBar(),
+        ],
+      ),
+    );
+  }
+}
+
+class _RecordBar extends ConsumerStatefulWidget {
+  const _RecordBar();
+  @override
+  ConsumerState<_RecordBar> createState() => _RecordBarState();
+}
+
+class _RecordBarState extends ConsumerState<_RecordBar> {
+  bool _saving = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final live = ref.watch(liveProvider);
+    final ctl = ref.read(liveProvider.notifier);
+    if (live.recording && live.recordingType == SessionType.walk) {
+      final el = DateTime.now().difference(live.recordingSince!);
+      final mm = el.inMinutes.toString().padLeft(2, '0');
+      final ss = (el.inSeconds % 60).toString().padLeft(2, '0');
+      return Row(children: [
+        Container(width: 10, height: 10, decoration: BoxDecoration(color: context.oc.alert, shape: BoxShape.circle)),
+        const SizedBox(width: 8),
+        Text('Recording $mm:$ss', style: context.text.titleSmall!.copyWith(fontFeatures: tabular)),
+        const Spacer(),
+        TextButton(onPressed: ctl.cancelRecording, child: const Text('Discard')),
+        const SizedBox(width: 4),
+        FilledButton(
+          onPressed: _saving
+              ? null
+              : () async {
+                  setState(() => _saving = true);
+                  final r = await ctl.stopRecording();
+                  if (mounted) setState(() => _saving = false);
+                  if (r != null && context.mounted) _showSummary(context, r);
+                },
+          child: Text(_saving ? 'Saving…' : 'Stop & save'),
+        ),
+      ]);
+    }
+    return Row(children: [
+      Expanded(
+        child: FilledButton.icon(
+          onPressed: live.recording ? null : () => ctl.startRecording(SessionType.walk),
+          icon: const Icon(Icons.fiber_manual_record, size: 16),
+          label: const Text('Record walk'),
+        ),
+      ),
+      const SizedBox(width: 12),
+      Expanded(
+        child: OutlinedButton.icon(
+          onPressed: () async {
+            final sessions = ref.read(sessionsProvider).value ?? const [];
+            if (sessions.isEmpty) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Record a walk first, then ask for advice.')),
+              );
+              return;
+            }
+            Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => SessionDetailScreen(sessionId: sessions.first.id),
+            ));
+            if (sessions.first.advice == null) await requestAdvice(ref, sessions.first);
+          },
+          icon: const Icon(Icons.auto_awesome_outlined, size: 18),
+          label: const Text('AI advice'),
+        ),
+      ),
+    ]);
+  }
+
+  void _showSummary(BuildContext context, SessionRecord r) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: context.oc.surface,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Walk saved', style: ctx.text.headlineSmall),
+              const SizedBox(height: 14),
+              Row(children: [
+                ScoreRing(score: r.score, size: 84),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    StatusPill(statusFor(r.score)),
+                    const SizedBox(height: 8),
+                    Text('${r.steps} steps · ${r.cadence?.round() ?? '—'} steps/min', style: ctx.text.bodyLarge),
+                    Text(
+                      r.flags.isEmpty ? 'Nothing unusual stood out.' : '${r.flags.length} thing(s) to look at',
+                      style: ctx.text.bodySmall,
+                    ),
+                  ]),
+                ),
+              ]),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Navigator.of(context).push(MaterialPageRoute<void>(
+                      builder: (_) => SessionDetailScreen(sessionId: r.id),
+                    ));
+                  },
+                  child: const Text('See details'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
