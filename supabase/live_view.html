@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Knee Tracker - Live View</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+  :root { --bg:#0f1216; --card:#181d24; --line:#2a313b; --text:#e6e9ee; --muted:#8b95a3;
+          --heel:#f0883e; --ball:#3fb6a8; --toe:#a371f7; --knee:#58a6ff; --ok:#3fb950; --bad:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:14px 20px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0 12px 0 0; }
+  input { background:#0b0e12; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:7px 9px; font-size:13px; }
+  #url { width:300px; } #key { width:320px; }
+  button { background:var(--knee); color:#04111f; border:0; border-radius:6px; padding:8px 14px; font-weight:600; cursor:pointer; }
+  #status { font-size:13px; color:var(--muted); }
+  #status.ok { color:var(--ok); } #status.bad { color:var(--bad); }
+  main { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; padding:16px 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 12px; font-weight:600; }
+  .wide { grid-column:1/-1; }
+  .bar { display:grid; grid-template-columns:48px 1fr 92px; align-items:center; gap:10px; margin:10px 0; font-size:14px; }
+  .track { height:14px; background:#0b0e12; border-radius:7px; overflow:hidden; }
+  .fill { height:100%; width:0; border-radius:7px; transition:width .15s; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  .big { font-size:54px; font-weight:700; font-variant-numeric:tabular-nums; color:var(--knee); }
+  .sub { color:var(--muted); font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:14px; }
+  th, td { padding:6px 4px; text-align:right; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  canvas { width:100%; height:240px; display:block; }
+  .legend { display:flex; gap:16px; font-size:12px; color:var(--muted); margin-top:8px; }
+  .legend i { display:inline-block; width:10px; height:3px; margin-right:5px; vertical-align:middle; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Knee Tracker · Live</h1>
+  <input id="url" value="https://nyroexkfqcgvwzyzkpaq.supabase.co" placeholder="Supabase URL">
+  <input id="key" placeholder="Paste publishable / anon key">
+  <button id="go">Connect</button>
+  <span id="status">Not connected</span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>Foot pressure (kPa)</h2>
+    <div class="bar"><span>Heel</span><div class="track"><div class="fill" id="fHeel" style="background:var(--heel)"></div></div><span class="num" id="vHeel">–</span></div>
+    <div class="bar"><span>Ball</span><div class="track"><div class="fill" id="fBall" style="background:var(--ball)"></div></div><span class="num" id="vBall">–</span></div>
+    <div class="bar"><span>Toe</span><div class="track"><div class="fill" id="fToe" style="background:var(--toe)"></div></div><span class="num" id="vToe">–</span></div>
+    <div class="sub" id="forceLine">Force: –</div>
+  </section>
+
+  <section class="card">
+    <h2>Knee angle</h2>
+    <div class="big" id="knee">–</div>
+    <div class="sub" id="kneeNote">degrees from standing</div>
+    <div class="sub" id="meta" style="margin-top:10px">–</div>
+  </section>
+
+  <section class="card">
+    <h2>Motion (MPU6050)</h2>
+    <table>
+      <tr><th></th><th>Acc X</th><th>Acc Y</th><th>Acc Z</th><th>Gyro X</th><th>Gyro Y</th><th>Gyro Z</th></tr>
+      <tr><td>Thigh</td><td id="tax">–</td><td id="tay">–</td><td id="taz">–</td><td id="tgx">–</td><td id="tgy">–</td><td id="tgz">–</td></tr>
+      <tr><td>Shank</td><td id="sax">–</td><td id="say">–</td><td id="saz">–</td><td id="sgx">–</td><td id="sgy">–</td><td id="sgz">–</td></tr>
+    </table>
+    <div class="sub" style="margin-top:8px">Acc in g · Gyro in deg/s</div>
+  </section>
+
+  <section class="card wide">
+    <h2>Last 60 seconds</h2>
+    <canvas id="chart"></canvas>
+    <div class="legend">
+      <span><i style="background:var(--knee)"></i>Knee angle (deg)</span>
+      <span><i style="background:var(--heel)"></i>Heel kPa</span>
+      <span><i style="background:var(--ball)"></i>Ball kPa</span>
+      <span><i style="background:var(--toe)"></i>Toe kPa</span>
+    </div>
+  </section>
+</main>
+
+<script>
+const TABLE = 'sensor_readings';
+const MAX_KPA = 400;          // full bar width
+const HISTORY = 300;          // 60 s at 5 rows/s
+const $ = id => document.getElementById(id);
+let client = null, channel = null;
+let queue = [], history = [], received = 0, lastRateT = Date.now(), lastRateN = 0, rate = 0;
+
+try { $('key').value = localStorage.getItem('kt_key') || ''; $('url').value = localStorage.getItem('kt_url') || $('url').value; } catch (e) {}
+
+function setStatus(text, cls) { const s = $('status'); s.textContent = text; s.className = cls || ''; }
+const f = (v, d) => (v === null || v === undefined) ? '–' : Number(v).toFixed(d);
+
+async function connect() {
+  const url = $('url').value.trim(), key = $('key').value.trim();
+  if (!url || !key) { setStatus('Enter URL and key', 'bad'); return; }
+  try { localStorage.setItem('kt_key', key); localStorage.setItem('kt_url', url); } catch (e) {}
+  if (channel) await client.removeChannel(channel);
+  client = supabase.createClient(url, key);
+  setStatus('Loading recent rows…');
+
+  const { data, error } = await client.from(TABLE).select('*')
+      .order('recorded_at', { ascending: false }).limit(HISTORY);
+  if (error) { setStatus('Error: ' + error.message, 'bad'); return; }
+  history = (data || []).reverse();
+  if (history.length) render(history[history.length - 1]);
+  drawChart();
+
+  channel = client.channel('knee-live')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: TABLE },
+        p => { queue.push(p.new); received++; })
+    .subscribe(status => {
+      if (status === 'SUBSCRIBED') setStatus('Live ● waiting for ESP32…', 'ok');
+      else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') setStatus('Realtime ' + status + ' (is Realtime enabled on the table?)', 'bad');
+    });
+}
+
+// ESP32 uploads 10 rows every ~2 s; replay them at 5/s so the view moves smoothly
+setInterval(() => {
+  if (!queue.length) return;
+  if (queue.length > 25) queue.splice(0, queue.length - 10);   // catch up if behind
+  const row = queue.shift();
+  history.push(row); if (history.length > HISTORY) history.shift();
+  render(row); drawChart();
+}, 200);
+
+setInterval(() => {
+  const now = Date.now();
+  rate = (received - lastRateN) / ((now - lastRateT) / 1000);
+  lastRateN = received; lastRateT = now;
+  if (channel && received) setStatus(`Live ● ${rate.toFixed(1)} rows/s`, 'ok');
+}, 3000);
+
+function render(r) {
+  for (const [k, id] of [['heel_kpa','Heel'],['ball_kpa','Ball'],['toe_kpa','Toe']]) {
+    $('v' + id).textContent = f(r[k], 1) + ' kPa';
+    $('f' + id).style.width = Math.min(100, (r[k] || 0) / MAX_KPA * 100) + '%';
+  }
+  $('forceLine').textContent = `Force: Heel ${f(r.heel_n,1)} N · Ball ${f(r.ball_n,1)} N · Toe ${f(r.toe_n,1)} N`;
+  $('knee').textContent = f(r.knee_angle, 1) + '°';
+  $('kneeNote').textContent = r.single_mpu ? 'estimated from one MPU (shank tilt)' : 'degrees from standing';
+  for (const p of ['thigh', 'shank']) {
+    const c = p[0];
+    for (const a of ['ax','ay','az']) $(c + a).textContent = f(r[`${p}_${a}`], 2);
+    for (const g of ['gx','gy','gz']) $(c + g).textContent = f(r[`${p}_${g}`], 1);
+  }
+  const t = new Date(r.recorded_at);
+  $('meta').textContent = `${r.device_id || ''} · ${t.toLocaleTimeString()}`;
+}
+
+function drawChart() {
+  const cv = $('chart'), dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  const css = getComputedStyle(document.documentElement);
+  // grid
+  ctx.strokeStyle = css.getPropertyValue('--line'); ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) { const y = 10 + (h - 20) * i / 4; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+  if (history.length < 2) return;
+  const series = [
+    ['knee_angle', '--knee', 120], ['heel_kpa', '--heel', MAX_KPA],
+    ['ball_kpa', '--ball', MAX_KPA], ['toe_kpa', '--toe', MAX_KPA]
+  ];
+  for (const [key, color, max] of series) {
+    ctx.strokeStyle = css.getPropertyValue(color).trim(); ctx.lineWidth = 2; ctx.beginPath();
+    history.forEach((r, i) => {
+      const x = (i / (HISTORY - 1)) * w;
+      const y = h - 10 - Math.min(1, Math.max(0, (r[key] || 0) / max)) * (h - 20);
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+    ctx.stroke();
+  }
+}
+
+window.addEventListener('resize', drawChart);
+$('go').addEventListener('click', connect);
+if ($('key').value) connect();
+</script>
+</body>
+</html>

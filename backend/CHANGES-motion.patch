@@ -1,0 +1,587 @@
+diff -ru -x .git hariprakashcit/oa/README.md osteocare-backend/README.md
+--- hariprakashcit/oa/README.md	2026-11-27 07:09:12.667574740 +0530
++++ osteocare-backend/README.md	2026-11-27 07:17:43.765733940 +0530
+@@ -7,7 +7,8 @@
+ - **Login:** Supabase Auth (the website signs users in; the backend checks their token)
+ - **Database:** Supabase Postgres (or a local SQLite file for testing)
+ - **Sensor data:** ESP32 insole → `POST /api/ingest` → stored → pushed live to the website over WebSocket
+-- **Reports:** rule-based analysis of heel / ball / toe signals + PDF download (no diagnosis)
++- **Reports:** rule-based analysis of heel / ball / toe signals and, when the thigh/shank MPU6050s are fitted, knee motion (range of motion, bend after heel strike, impacts, side-to-side wobble) + PDF download (no diagnosis)
++- **Readings:** each reading from a device with MPU6050s also has a `motion` block: `{thigh:{ax,ay,az,gx,gy,gz}, shank:{…}, knee_angle, single_mpu}`
+ 
+ ## API
+ 
+@@ -19,7 +20,7 @@
+ | POST | `/api/devices/{id}/key` | manage page | New device key (old one stops working) |
+ | DELETE | `/api/devices/{id}` | manage page | Remove an insole and its data |
+ | GET | `/manage` | browser | **Manage insoles page** (add, view, rename, re-key, delete) |
+-| POST | `/api/ingest` | ESP32 | Store readings. Header `X-Device-Key`. Body `{heel, ball, toe}` or `{readings:[{heel,ball,toe,age_ms}]}` |
++| POST | `/api/ingest` | ESP32 | Store readings. Header `X-Device-Key`. Body `{heel, ball, toe}` or `{readings:[{heel,ball,toe,age_ms, …motion}]}`. Optional motion per sample: `thigh_ax/ay/az`, `shank_ax/ay/az` (g), `thigh_gx/gy/gz`, `shank_gx/gy/gz` (deg/s), `knee_angle` (deg), `single_mpu` |
+ | GET | `/api/readings?device_id=&days=1\|7\|30` | website | `{readings:[…newest first], truncated}` (max 50,000) |
+ | GET/POST | `/api/sessions` | website | List / start walking session (`{device_id}`; insole must be online) |
+ | POST | `/api/sessions/{id}/stop` | website | Stop a session |
+diff -ru -x .git hariprakashcit/oa/app/analysis.py osteocare-backend/app/analysis.py
+--- hariprakashcit/oa/app/analysis.py	2026-11-27 07:09:12.668230795 +0530
++++ osteocare-backend/app/analysis.py	2026-11-27 07:16:33.896299021 +0530
+@@ -1,8 +1,11 @@
+-"""Rule-based analysis of the three FSR signals (heel, ball, toe).
++"""Rule-based analysis of the three FSR signals (heel, ball, toe) and, when the
++device has them, the two MPU6050s on the thigh and shank (knee motion).
+ 
+ No trained model and no diagnosis: it only describes what the sensors recorded.
+ """
++import math
+ from datetime import datetime
++from typing import NamedTuple
+ 
+ ADC_MAX = 4095
+ LOAD_THRESHOLD = 300        # summed ADC below this = foot not loading the insole
+@@ -11,11 +14,32 @@
+ PERIOD_LABEL = {"day": "last 24 hours", "week": "last 7 days", "month": "last 30 days"}
+ 
+ DISCLAIMER = (
+-    "These observations come from rule-based analysis of three foot-pressure sensors. "
++    "These observations come from rule-based analysis of three foot-pressure sensors and, "
++    "where fitted, two motion sensors on the thigh and shank. "
+     "They are not a medical diagnosis and not a direct measure of knee force. "
++    "Thresholds are prototype screening values, not clinical norms. "
+     "Talk to a qualified clinician about any pain or symptoms."
+ )
+ 
++# ---- knee-motion thresholds (prototype screening values) ----
++MIN_MOTION_SAMPLES = 50
++LOW_ROM_DEG = 30           # normal walking bends the knee roughly 60 degrees in swing
++DEEP_FLEXION_DEG = 110     # sustained very deep bending (deep squats, kneeling)
++STIFF_LOADING_DEG = 5      # knee bends ~10-20 degrees just after heel strike to absorb shock
++HARD_IMPACT_G = 3.0        # shank acceleration peaks above this = hard landings
++WOBBLE_DPS = 30            # side-to-side (off-axis) shank rotation, RMS
++IMPACT_EVENT_G = 2.0
++
++
++class MotionSample(NamedTuple):
++    """One reading with knee-motion values. Accel in g, gyro in deg/s, knee in degrees."""
++    t: datetime
++    heel: int
++    knee: float | None
++    thigh: tuple[float | None, ...]   # ax, ay, az, gx, gy, gz
++    shank: tuple[float | None, ...]   # ax, ay, az, gx, gy, gz
++    single_mpu: bool | None
++
+ 
+ def _pct(values: list[int], q: float) -> float:
+     if not values:
+@@ -24,22 +48,157 @@
+     return float(s[min(len(s) - 1, int(q * (len(s) - 1)))])
+ 
+ 
+-def count_heel_strikes(times: list[datetime], heel: list[int]) -> int:
+-    """Counts rises of the heel signal with hysteresis; ignores strikes < 250 ms apart."""
++def heel_strike_indices(times: list[datetime], heel: list[int]) -> list[int]:
++    """Index of each heel strike: rises of the heel signal with hysteresis, >= 250 ms apart."""
+     peak = _pct(heel, 0.95)
+     if peak < LOAD_THRESHOLD:
+-        return 0
++        return []
+     high, low = 0.5 * peak, 0.25 * peak
+-    armed, steps, last = True, 0, None
+-    for t, h in zip(times, heel):
++    armed, idx, last = True, [], None
++    for i, (t, h) in enumerate(zip(times, heel)):
+         if armed and h >= high:
+             if last is None or (t - last).total_seconds() >= 0.25:
+-                steps += 1
++                idx.append(i)
+                 last = t
+             armed = False
+         elif not armed and h <= low:
+             armed = True
+-    return steps
++    return idx
++
++
++def count_heel_strikes(times: list[datetime], heel: list[int]) -> int:
++    """Counts rises of the heel signal with hysteresis; ignores strikes < 250 ms apart."""
++    return len(heel_strike_indices(times, heel))
++
++
++def _pctf(values: list[float], q: float) -> float:
++    if not values:
++        return 0.0
++    s = sorted(values)
++    return float(s[min(len(s) - 1, int(q * (len(s) - 1)))])
++
++
++def _rms(values: list[float]) -> float:
++    return math.sqrt(sum(v * v for v in values) / len(values)) if values else 0.0
++
++
++def analyse_motion(motion: list[MotionSample]) -> tuple[dict | None, list[str], list[str]]:
++    """Knee-motion metrics + observations + recommendations. motion is oldest first."""
++    m = [s for s in motion if s.knee is not None]
++    if not m:
++        return None, [], []
++    obs: list[str] = []
++    recs: list[str] = []
++    if len(m) < MIN_MOTION_SAMPLES:
++        obs.append(
++            f"Only {len(m)} knee-motion samples were recorded, too few for a reliable knee analysis."
++        )
++        return {"samples": len(m)}, obs, recs
++
++    knee = [s.knee for s in m]
++    single = sum(1 for s in m if s.single_mpu) / len(m) > 0.5
++    p5, p95 = _pctf(knee, 0.05), _pctf(knee, 0.95)
++    rom = round(p95 - p5, 1)
++
++    # Knee angular velocity from consecutive samples (ignore gaps > 1 s)
++    vel = []
++    for a, b in zip(m, m[1:]):
++        dt = (b.t - a.t).total_seconds()
++        if 0 < dt <= 1.0:
++            vel.append(abs(b.knee - a.knee) / dt)
++
++    # Shank acceleration magnitude: impacts / hard landings
++    acc = [math.sqrt(sum((v or 0.0) ** 2 for v in s.shank[:3])) for s in m if s.shank[0] is not None]
++    impacts, last_t = 0, None
++    for s, a in zip([s for s in m if s.shank[0] is not None], acc):
++        if a >= IMPACT_EVENT_G and (last_t is None or (s.t - last_t).total_seconds() >= 0.25):
++            impacts += 1
++            last_t = s.t
++
++    # Side-to-side wobble: shank rotation about the axes the knee should NOT bend around
++    # (Y is the bending axis when the board is worn with X along the leg).
++    off_axis = [v for s in m for v in (s.shank[3], s.shank[5]) if v is not None]
++    wobble = _rms(off_axis)
++
++    # Loading response: how much the knee bends in the 150 ms after each heel strike
++    strikes = heel_strike_indices([s.t for s in m], [s.heel for s in m])
++    loading = []
++    for i in strikes:
++        window = [s.knee for s in m[i:] if (s.t - m[i].t).total_seconds() <= 0.15]
++        if len(window) >= 2:
++            loading.append(max(window) - window[0])
++    loading_avg = round(sum(loading) / len(loading), 1) if loading else None
++
++    metrics = {
++        "samples": len(m),
++        "single_mpu": single,
++        "knee_angle_mean_deg": round(sum(knee) / len(knee), 1),
++        "knee_flexion_p95_deg": round(p95, 1),
++        "knee_angle_max_deg": round(max(knee), 1),
++        "knee_rom_deg": rom,
++        "knee_velocity_p95_dps": round(_pctf(vel, 0.95), 1) if vel else None,
++        "shank_accel_peak_g": round(_pctf(acc, 0.99), 2) if acc else None,
++        "impacts_over_2g": impacts,
++        "shank_wobble_rms_dps": round(wobble, 1),
++        "heel_strikes_with_motion": len(strikes),
++        "loading_flexion_deg": loading_avg,
++    }
++
++    if single:
++        obs.append(
++            "Only one motion sensor (on the shank) was working, so knee angles are estimated from the "
++            "shank's tilt and assume the thigh stayed fairly still."
++        )
++    obs.append(
++        f"The knee moved through about {rom} degrees (typical range of the recording), "
++        f"reaching up to {metrics['knee_angle_max_deg']} degrees of bend."
++    )
++
++    walking = len(strikes) >= 10
++    if walking and rom < LOW_ROM_DEG:
++        obs.append(
++            f"While walking, the knee bent through only about {rom} degrees; "
++            "normal walking usually bends it around 60 degrees during each swing."
++        )
++        recs.append(
++            "Try gentle knee-bending exercises (heel slides, seated knee bends) and warm up before walking. "
++            "See a physiotherapist if the knee feels stiff or painful."
++        )
++    if p95 >= DEEP_FLEXION_DEG:
++        obs.append(f"The knee spent time very deeply bent (above {DEEP_FLEXION_DEG} degrees).")
++        recs.append(
++            "Limit long periods of deep squatting or kneeling; use a stool or bend at the hips instead."
++        )
++    if loading_avg is not None and walking:
++        if loading_avg < STIFF_LOADING_DEG:
++            obs.append(
++                f"Right after heel strike the knee bent only {loading_avg} degrees on average, "
++                "so landings were fairly stiff-legged and more shock travels up to the knee."
++            )
++            recs.append(
++                "Land with a slightly softer, bent knee and take shorter steps; cushioned shoes help absorb shock."
++            )
++        else:
++            obs.append(
++                f"After each heel strike the knee bent about {loading_avg} degrees, which helps absorb landing shock."
++            )
++    if metrics["shank_accel_peak_g"] and metrics["shank_accel_peak_g"] >= HARD_IMPACT_G:
++        obs.append(
++            f"The shank recorded sharp impacts (peaks around {metrics['shank_accel_peak_g']} g, "
++            f"{impacts} jolts above 2 g)."
++        )
++        recs.append("Avoid stamping or jumping down from heights; walk on softer surfaces when you can.")
++    if wobble >= WOBBLE_DPS:
++        obs.append(
++            f"The lower leg showed noticeable side-to-side wobble ({metrics['shank_wobble_rms_dps']} deg/s RMS)."
++        )
++        recs.append(
++            "Add simple balance and hip-strength work (single-leg stands, side-lying leg raises) "
++            "to keep the knee tracking straight."
++        )
++    elif walking:
++        obs.append("The knee tracked steadily with little side-to-side wobble.")
++    return metrics, obs, recs
+ 
+ 
+ def _shares(rows) -> dict[str, float]:
+@@ -60,8 +219,9 @@
+     truncated: bool,
+     sessions: list[tuple[datetime, datetime]],
+     daily_goal: int,
++    motion: list[MotionSample] | None = None,
+ ) -> dict:
+-    """rows: (timestamp, heel, ball, toe), oldest first."""
++    """rows: (timestamp, heel, ball, toe), oldest first. motion: optional MPU samples, oldest first."""
+     if not rows:
+         raise ValueError("No sensor readings in this period yet. Walk with your insole, then try again.")
+ 
+@@ -126,6 +286,10 @@
+                 f"The {zone} sensor often hit its maximum reading. A larger pull-down resistor may help."
+             )
+ 
++    motion_metrics, motion_obs, motion_recs = analyse_motion(motion or [])
++    obs.extend(motion_obs)
++    recs.extend(motion_recs)
++
+     days = PERIOD_DAYS[period]
+     if sessions:
+         obs.append(f"You completed {len(sessions)} walking session(s), {session_minutes} minutes in total.")
+@@ -150,6 +314,7 @@
+         "mean_adc": means,
+         "sessions": len(sessions),
+         "session_minutes": session_minutes,
++        "motion": motion_metrics,
+         "observations": obs,
+         "recommendations": recs,
+         "disclaimer": DISCLAIMER,
+diff -ru -x .git hariprakashcit/oa/app/db.py osteocare-backend/app/db.py
+--- hariprakashcit/oa/app/db.py	2026-11-27 07:09:12.668230795 +0530
++++ osteocare-backend/app/db.py	2026-11-27 07:16:01.159126408 +0530
+@@ -4,7 +4,9 @@
+ from sqlalchemy import (
+     JSON,
+     BigInteger,
++    Boolean,
+     DateTime,
++    Float,
+     ForeignKey,
+     Index,
+     Integer,
+@@ -64,9 +66,33 @@
+     ball: Mapped[int] = mapped_column(Integer)
+     toe: Mapped[int] = mapped_column(Integer)
+ 
++    # Optional knee-motion values from the two MPU6050s (NULL for insole-only devices).
++    # Accel in g, gyro in deg/s, knee angle in degrees from standing.
++    thigh_ax: Mapped[float | None] = mapped_column(Float, nullable=True)
++    thigh_ay: Mapped[float | None] = mapped_column(Float, nullable=True)
++    thigh_az: Mapped[float | None] = mapped_column(Float, nullable=True)
++    thigh_gx: Mapped[float | None] = mapped_column(Float, nullable=True)
++    thigh_gy: Mapped[float | None] = mapped_column(Float, nullable=True)
++    thigh_gz: Mapped[float | None] = mapped_column(Float, nullable=True)
++    shank_ax: Mapped[float | None] = mapped_column(Float, nullable=True)
++    shank_ay: Mapped[float | None] = mapped_column(Float, nullable=True)
++    shank_az: Mapped[float | None] = mapped_column(Float, nullable=True)
++    shank_gx: Mapped[float | None] = mapped_column(Float, nullable=True)
++    shank_gy: Mapped[float | None] = mapped_column(Float, nullable=True)
++    shank_gz: Mapped[float | None] = mapped_column(Float, nullable=True)
++    knee_angle: Mapped[float | None] = mapped_column(Float, nullable=True)
++    single_mpu: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
++
+     __table_args__ = (Index("ix_readings_device_time", "device_id", "timestamp"),)
+ 
+ 
++MOTION_FIELDS = (
++    "thigh_ax", "thigh_ay", "thigh_az", "thigh_gx", "thigh_gy", "thigh_gz",
++    "shank_ax", "shank_ay", "shank_az", "shank_gx", "shank_gy", "shank_gz",
++    "knee_angle",
++)
++
++
+ class WalkSession(Base):
+     __tablename__ = "sessions"
+     id: Mapped[str] = mapped_column(String(36), primary_key=True)
+@@ -101,6 +127,15 @@
+         with engine.begin() as conn:
+             conn.execute(text("ALTER TABLE devices ADD COLUMN board VARCHAR(16) DEFAULT 'esp8266'"))
+             conn.execute(text("UPDATE devices SET board = 'esp8266' WHERE board IS NULL"))
++    # Migration for databases created before the knee-motion columns existed.
++    have = {c["name"] for c in inspect(engine).get_columns("readings")}
++    missing = [f for f in MOTION_FIELDS if f not in have]
++    if missing or "single_mpu" not in have:
++        with engine.begin() as conn:
++            for f in missing:
++                conn.execute(text(f"ALTER TABLE readings ADD COLUMN {f} REAL"))
++            if "single_mpu" not in have:
++                conn.execute(text("ALTER TABLE readings ADD COLUMN single_mpu BOOLEAN"))
+ 
+ 
+ def get_db():
+diff -ru -x .git hariprakashcit/oa/app/main.py osteocare-backend/app/main.py
+--- hariprakashcit/oa/app/main.py	2026-11-27 07:09:12.668230795 +0530
++++ osteocare-backend/app/main.py	2026-11-27 07:17:02.448208938 +0530
+@@ -20,7 +20,9 @@
+ from . import analysis
+ from .auth import AuthError, current_user, verify_token
+ from .config import settings
+-from .db import Device, Profile, Reading, Report, SessionLocal, WalkSession, as_utc, get_db, init_db, iso, utcnow
++from .db import (
++    MOTION_FIELDS, Device, Profile, Reading, Report, SessionLocal, WalkSession, as_utc, get_db, init_db, iso, utcnow,
++)
+ from .live import hub
+ from .pdf import render_report_pdf
+ 
+@@ -58,8 +60,12 @@
+     return seen is not None and time.time() - seen <= settings.online_window_seconds
+ 
+ 
++def _r(v: float | None, nd: int) -> float | None:
++    return None if v is None else round(v, nd)
++
++
+ def reading_out(r: Reading) -> dict:
+-    return {
++    out = {
+         "id": r.id,
+         "device_id": r.device_id,
+         "timestamp": iso(r.timestamp),
+@@ -67,6 +73,19 @@
+         "ball_pressure": r.ball,
+         "toe_pressure": r.toe,
+     }
++    # Knee-motion block only for readings that carry MPU values (insole-only devices stay unchanged).
++    if any(getattr(r, f) is not None for f in MOTION_FIELDS):
++        out["motion"] = {
++            seg: {
++                "ax": _r(getattr(r, f"{seg}_ax"), 3), "ay": _r(getattr(r, f"{seg}_ay"), 3),
++                "az": _r(getattr(r, f"{seg}_az"), 3), "gx": _r(getattr(r, f"{seg}_gx"), 2),
++                "gy": _r(getattr(r, f"{seg}_gy"), 2), "gz": _r(getattr(r, f"{seg}_gz"), 2),
++            }
++            for seg in ("thigh", "shank")
++        }
++        out["motion"]["knee_angle"] = _r(r.knee_angle, 1)
++        out["motion"]["single_mpu"] = bool(r.single_mpu)
++    return out
+ 
+ 
+ def device_out(d: Device) -> dict:
+@@ -134,15 +153,44 @@
+     daily_goal: int = Field(ge=1, le=240)
+ 
+ 
+-class Sample(BaseModel):
++def Accel():
++    return Field(default=None, ge=-16, le=16, description="g")
++
++
++def Gyro():
++    return Field(default=None, ge=-2000, le=2000, description="deg/s")
++
++
++class MotionIn(BaseModel):
++    """Optional knee-motion values from the thigh and shank MPU6050s."""
++    thigh_ax: float | None = Accel()
++    thigh_ay: float | None = Accel()
++    thigh_az: float | None = Accel()
++    thigh_gx: float | None = Gyro()
++    thigh_gy: float | None = Gyro()
++    thigh_gz: float | None = Gyro()
++    shank_ax: float | None = Accel()
++    shank_ay: float | None = Accel()
++    shank_az: float | None = Accel()
++    shank_gx: float | None = Gyro()
++    shank_gy: float | None = Gyro()
++    shank_gz: float | None = Gyro()
++    knee_angle: float | None = Field(default=None, ge=-90, le=200, description="degrees from standing")
++    single_mpu: bool | None = Field(default=None, description="true if only one MPU6050 was working")
++
++    def motion_values(self) -> dict:
++        return {f: getattr(self, f) for f in (*MOTION_FIELDS, "single_mpu")}
++
++
++class Sample(MotionIn):
+     heel: int = Field(ge=0, le=analysis.ADC_MAX)
+     ball: int = Field(ge=0, le=analysis.ADC_MAX)
+     toe: int = Field(ge=0, le=analysis.ADC_MAX)
+     age_ms: int = Field(default=0, ge=0, le=600_000, description="How long ago the sample was taken")
+ 
+ 
+-class IngestIn(BaseModel):
+-    """Either one sample ({heel, ball, toe}) or a batch ({readings: [...]})."""
++class IngestIn(MotionIn):
++    """Either one sample ({heel, ball, toe, ...motion}) or a batch ({readings: [...]})."""
+     heel: int | None = Field(default=None, ge=0, le=analysis.ADC_MAX)
+     ball: int | None = Field(default=None, ge=0, le=analysis.ADC_MAX)
+     toe: int | None = Field(default=None, ge=0, le=analysis.ADC_MAX)
+@@ -155,7 +203,9 @@
+         return self
+ 
+     def samples(self) -> list[Sample]:
+-        return self.readings if self.readings is not None else [Sample(heel=self.heel, ball=self.ball, toe=self.toe)]
++        if self.readings is not None:
++            return self.readings
++        return [Sample(heel=self.heel, ball=self.ball, toe=self.toe, **self.motion_values())]
+ 
+ 
+ # ---------- routes ----------
+@@ -237,7 +287,7 @@
+         now = utcnow()
+         rows = [
+             Reading(device_id=d.id, timestamp=now - timedelta(milliseconds=s.age_ms),
+-                    heel=s.heel, ball=s.ball, toe=s.toe)
++                    heel=s.heel, ball=s.ball, toe=s.toe, **s.motion_values())
+             for s in sorted(samples, key=lambda s: -s.age_ms)  # oldest first
+         ]
+         db.add_all(rows)
+@@ -248,7 +298,8 @@
+ 
+ @app.post("/api/ingest")
+ async def ingest(body: IngestIn, x_device_key: str = Header(..., alias="X-Device-Key")):
+-    """Called by the ESP32. Header: X-Device-Key. Values are raw ADC (0–4095)."""
++    """Called by the ESP32. Header: X-Device-Key. heel/ball/toe are raw ADC (0–4095).
++    Optional per sample: thigh_/shank_ ax, ay, az (g), gx, gy, gz (deg/s), knee_angle (deg), single_mpu."""
+     device_id, stored = await run_in_threadpool(_store_samples, x_device_key, body.samples())
+     hub.mark_seen(device_id)
+     for r in stored:
+@@ -321,14 +372,22 @@
+ def create_report(body: ReportIn, user: str = Depends(current_user), db: Session = Depends(get_db)):
+     d = own_device(db, user, body.device_id)
+     since = utcnow() - timedelta(days=analysis.PERIOD_DAYS[body.period])
++    motion_cols = [getattr(Reading, f) for f in MOTION_FIELDS]
+     rows = db.execute(
+-        select(Reading.timestamp, Reading.heel, Reading.ball, Reading.toe)
++        select(Reading.timestamp, Reading.heel, Reading.ball, Reading.toe, *motion_cols, Reading.single_mpu)
+         .where(Reading.device_id == d.id, Reading.timestamp >= since)
+         .order_by(Reading.timestamp.desc(), Reading.id.desc())
+         .limit(settings.max_readings + 1)
+     ).all()
+     truncated = len(rows) > settings.max_readings
+-    samples = [(as_utc(t), h, b, to) for t, h, b, to in reversed(rows[: settings.max_readings])]
++    rows = list(reversed(rows[: settings.max_readings]))  # oldest first
++    samples = [(as_utc(r[0]), r[1], r[2], r[3]) for r in rows]
++    # r[4:10] thigh ax..gz, r[10:16] shank ax..gz, r[16] knee_angle, r[17] single_mpu
++    motion = [
++        analysis.MotionSample(as_utc(r[0]), r[1], r[16], tuple(r[4:10]), tuple(r[10:16]), r[17])
++        for r in rows
++        if r[16] is not None
++    ]
+     sessions = [
+         (as_utc(s.started_at), as_utc(s.ended_at))
+         for s in db.scalars(
+@@ -343,7 +402,7 @@
+     try:
+         result = analysis.analyse(
+             samples, device_id=d.id, period=body.period, truncated=truncated,
+-            sessions=sessions, daily_goal=get_profile(db, user).daily_goal,
++            sessions=sessions, daily_goal=get_profile(db, user).daily_goal, motion=motion,
+         )
+     except ValueError as e:
+         raise HTTPException(422, str(e))
+diff -ru -x .git hariprakashcit/oa/app/pdf.py osteocare-backend/app/pdf.py
+--- hariprakashcit/oa/app/pdf.py	2026-11-27 07:09:12.668230795 +0530
++++ osteocare-backend/app/pdf.py	2026-11-27 07:17:11.561312979 +0530
+@@ -33,13 +33,34 @@
+         + [[z.capitalize(), f"{shares.get(z, 0)}%", str(means.get(z, "—"))] for z in ("heel", "ball", "toe")],
+         colWidths=[45 * mm, 50 * mm, 50 * mm],
+     )
+-    table.setStyle(TableStyle([
++    table_style = TableStyle([
+         ("BACKGROUND", (0, 0), (-1, 0), GREEN),
+         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+         ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#c9d3cc")),
+         ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+         ("TOPPADDING", (0, 0), (-1, -1), 6),
+-    ]))
++    ])
++    table.setStyle(table_style)
++
++    def fmt(v, unit=""):
++        return "—" if v is None else f"{v}{unit}"
++
++    motion = a.get("motion") or {}
++    motion_table = None
++    if motion.get("knee_rom_deg") is not None:
++        motion_rows = [
++            ["Knee range of motion", fmt(motion.get("knee_rom_deg"), "°")],
++            ["Deepest bend (max)", fmt(motion.get("knee_angle_max_deg"), "°")],
++            ["Average knee angle", fmt(motion.get("knee_angle_mean_deg"), "°")],
++            ["Knee bend after heel strike", fmt(motion.get("loading_flexion_deg"), "°")],
++            ["Fastest knee movement (95th pct)", fmt(motion.get("knee_velocity_p95_dps"), " °/s")],
++            ["Shank impact peak", fmt(motion.get("shank_accel_peak_g"), " g")],
++            ["Jolts above 2 g", fmt(motion.get("impacts_over_2g"))],
++            ["Side-to-side wobble (RMS)", fmt(motion.get("shank_wobble_rms_dps"), " °/s")],
++            ["Motion samples", f"{motion.get('samples', 0):,}"],
++        ]
++        motion_table = Table([["Knee motion", "Value"]] + motion_rows, colWidths=[85 * mm, 60 * mm])
++        motion_table.setStyle(table_style)
+ 
+     story = [
+         Paragraph(f"OsteoCare AI · {escape(period)} mobility report", h1),
+@@ -52,6 +73,12 @@
+         ),
+         Spacer(1, 6 * mm),
+         table,
++    ]
++    if motion_table is not None:
++        story += [Spacer(1, 5 * mm), motion_table]
++        if motion.get("single_mpu"):
++            story.append(Paragraph("Only one motion sensor was working; knee angles are estimates.", small))
++    story += [
+         Paragraph("Observations", h2),
+         bullets(a.get("observations", [])),
+         Paragraph("Precautionary recommendations", h2),
+diff -ru -x .git hariprakashcit/oa/tests/test_api.py osteocare-backend/tests/test_api.py
+--- hariprakashcit/oa/tests/test_api.py	2026-11-27 07:09:12.668685057 +0530
++++ osteocare-backend/tests/test_api.py	2026-11-27 07:17:34.386103430 +0530
+@@ -127,3 +127,40 @@
+     assert page.status_code == 200 and "Manage insoles" in page.text
+     cfg = client.get("/api/public-config").json()
+     assert set(cfg) == {"supabase_url", "supabase_anon_key"}
++
++
++def test_motion_ingest_and_report(client):
++    """ESP32 with two MPU6050s: motion values are stored, returned and analysed."""
++    import math
++
++    dev = pair(client)
++    n, batch = 600, []
++    for i in range(n):
++        ph = (i % 20) / 20                        # one step per second at 20 Hz
++        knee = 3 + 15 * math.sin(math.pi * ph / 0.3) if ph < 0.15 else (
++            max(5, 18 - 40 * (ph - 0.15)) if ph < 0.55 else 5 + 55 * math.sin(math.pi * (ph - 0.55) / 0.45))
++        batch.append({
++            "heel": 2600 if ph < 0.25 else 150, "ball": 900, "toe": 300, "age_ms": (n - i) * 50,
++            "thigh_ax": 1.0, "thigh_ay": 0.0, "thigh_az": 0.05, "thigh_gx": 0.5, "thigh_gy": 10.0, "thigh_gz": -0.5,
++            "shank_ax": 1.1, "shank_ay": 0.05, "shank_az": 0.1, "shank_gx": 2.0, "shank_gy": 40.0, "shank_gz": -2.0,
++            "knee_angle": round(knee, 1), "single_mpu": False,
++        })
++    for i in range(0, n, 100):
++        r = client.post("/api/ingest", json={"readings": batch[i:i + 100]}, headers={"X-Device-Key": dev["device_key"]})
++        assert r.status_code == 200, r.text
++
++    bad = dict(batch[0], shank_gx=99999)
++    assert client.post("/api/ingest", json=bad, headers={"X-Device-Key": dev["device_key"]}).status_code == 422
++
++    newest = client.get("/api/readings", params={"device_id": dev["id"]}).json()["readings"][0]
++    assert set(newest["motion"]) == {"thigh", "shank", "knee_angle", "single_mpu"}
++    assert set(newest["motion"]["shank"]) == {"ax", "ay", "az", "gx", "gy", "gz"}
++
++    rep = client.post("/api/reports", json={"device_id": dev["id"], "period": "day"})
++    assert rep.status_code == 201
++    m = rep.json()["analysis"]["motion"]
++    assert m["samples"] == n and 50 <= m["knee_rom_deg"] <= 60
++    assert m["heel_strikes_with_motion"] == 30 and m["loading_flexion_deg"] > 5
++    assert any("knee" in o for o in rep.json()["analysis"]["observations"])
++    pdf = client.get(f"/api/reports/{rep.json()['id']}/pdf")
++    assert pdf.status_code == 200 and pdf.content[:4] == b"%PDF"
