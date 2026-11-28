@@ -56,6 +56,13 @@ keytool -genkey -v -keystore ~/keys/osteocare-release.jks -keyalg RSA -keysize 2
 Copy `android/key.properties.example` to `android/key.properties` (gitignored) and fill in the
 passwords and the keystore path. Without `key.properties`, release builds are signed with the debug key.
 
+### GitHub Actions
+
+`.github/workflows/app-apk.yml` analyzes, tests and builds the APK on every push to `main`
+(artifact **OsteoCare-AI-apk**). Pushing a tag such as `v0.1.0` also publishes a GitHub Release
+with `OsteoCare-AI.apk` attached. Secrets it reads are listed at the top of the workflow;
+only `SUPABASE_PUBLISHABLE_KEY` is required.
+
 ## Code layout
 
 ```

@@ -1,12 +1,25 @@
-# Tests the Flutter app and uploads a release APK you can install.
-# Supabase settings come from repository secrets (Settings -> Secrets -> Actions):
-#   SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY  (publishable key only, never the secret/service_role key)
-# The APK is signed with the debug key unless you add signing secrets yourself.
+# Builds the OsteoCare AI Android app.
+#  - Every push to main (app/ changes) or manual run: analyze, test, build a release APK
+#    and upload it as a workflow artifact.
+#  - Pushing a tag like v0.1.0 also publishes a GitHub Release with the APK attached.
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions):
+#   SUPABASE_PUBLISHABLE_KEY   required, sb_publishable_... (never the secret/service_role key)
+#   ANDROID_KEYSTORE_BASE64    optional, base64 of the release .jks (kept outside the repo)
+#   ANDROID_KEYSTORE_PASSWORD  optional, store + key password
+#   ANDROID_KEY_ALIAS          optional, e.g. osteocare
+# Without the keystore secrets the APK is signed with a throwaway debug key.
 name: app-apk
 on:
   push:
+    branches: [main]
     paths: ['app/**', '.github/workflows/app-apk.yml']
+    tags: ['v*']
   workflow_dispatch:
+permissions:
+  contents: write
+env:
+  SUPABASE_URL: https://nyroexkfqcgvwzyzkpaq.supabase.co
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -23,14 +36,47 @@ jobs:
         with:
           flutter-version: '3.50.1'
           channel: stable
+      - name: Check the publishable key secret
+        env:
+          KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then echo "::error::Add the SUPABASE_PUBLISHABLE_KEY repository secret"; exit 1; fi
+          case "$KEY" in sb_secret_*) echo "::error::That is the SECRET key. Use the publishable key."; exit 1;; esac
+      - name: Release keystore (optional)
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/release.jks"
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=%s\n' \
+              "$PW" "$PW" "${ALIAS:-osteocare}" "$RUNNER_TEMP/release.jks" > android/key.properties
+            echo "Signing with the release keystore"
+          else
+            echo "::warning::No keystore secrets: APK is signed with a debug key"
+          fi
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
-      - run: >
+      - name: Build APK
+        env:
+          KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        run: >
           flutter build apk --release
-          --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
-          --dart-define=SUPABASE_PUBLISHABLE_KEY=${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          --dart-define=SUPABASE_URL=$SUPABASE_URL
+          --dart-define=SUPABASE_PUBLISHABLE_KEY=$KEY
+      - name: Name the APK
+        run: cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/OsteoCare-AI.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: osteocare-ai-apk
-          path: app/build/app/outputs/flutter-apk/app-release.apk
+          name: OsteoCare-AI-apk
+          path: app/build/app/outputs/flutter-apk/OsteoCare-AI.apk
+      - name: Publish GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" build/app/outputs/flutter-apk/OsteoCare-AI.apk \
+            --repo "$GITHUB_REPOSITORY" --title "OsteoCare AI ${GITHUB_REF_NAME}" \
+            --notes "Android APK. Install: download OsteoCare-AI.apk on your phone, open it and allow installs from this source. Screening and awareness tool, not a medical device."
