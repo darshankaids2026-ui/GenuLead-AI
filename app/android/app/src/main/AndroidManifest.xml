@@ -1,7 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Supabase REST, Realtime and the ai-recommend Edge Function -->
     <uses-permission android:name="android.permission.INTERNET" />
     <application
-        android:label="OsteoCare"
+        android:label="OsteoCare AI"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

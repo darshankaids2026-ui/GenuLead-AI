@@ -9,9 +9,10 @@ It is NOT a medical device: no diagnosis wording anywhere in code, UI or AI outp
 |---|---|
 | `backend/` | FastAPI backend (deployed on Render as `osteocare-api`, repo github.com/HariPrakashCIT/OA). **Live code is in `backend/app/`**. The root-level `.py` / `.ino` files in `backend/` are older duplicate uploads – don't edit them. |
 | `firmware/knee_tracker/` | Current ESP32 sketch (Arduino IDE): 3 FSRs + 2 MPU6050 via TCA9548A + Wi-Fi upload. |
-| `app/` | **Flutter Android app** (see `app/README.md`). Analysis in `app/lib/analysis/` (pure Dart, tested). Demo replay mode. |
+| `app/` | **Flutter Android app "OsteoCare AI"** (2026-11-28, see `app/README.md`). Reads `sensor_readings` (Realtime) + `readings_buckets` RPC + `ai-recommend` default schema. Beige/black theme, Riverpod + go_router + fl_chart. Keys only via `--dart-define` (publishable key). Demo-data switch in Profile. |
+| `app_v1/` | Previous Flutter app (50 Hz `sensor_batches` pipeline, gait sessions, doctor view). Kept for reference. |
 | `supabase/migrations/` | `20261127_001_gait_pipeline.sql`: `sensor_batches`, `gait_sessions`, `session_metrics`, `calibration`. |
-| `supabase/` | Direct-to-Supabase path: `supabase_setup.sql` (table `sensor_readings`), `website_setup.sql` (history RPC), `functions/ai-recommend` (Edge Function, Claude/OpenAI key in secrets), `live_view.html` (local live dashboard). |
+| `supabase/` | Direct-to-Supabase path: `supabase_setup.sql` (table `sensor_readings`), `website_setup.sql` (history RPC), `app_setup.sql` (optional `daily_steps` RPC for the app), `functions/ai-recommend` (Edge Function, Claude/OpenAI key in secrets), `live_view.html` (local live dashboard). |
 
 ## Hardware (final perfboard build)
 - ESP32 (CP2102). FSRs: heel GPIO34, ball GPIO35, toe GPIO32 (ADC1), 10k pull-downs. I2C SDA 21 / SCL 22 @ 50 kHz.

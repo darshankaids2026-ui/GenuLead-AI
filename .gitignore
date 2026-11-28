@@ -2,3 +2,8 @@
 *.env
 app/build/
 app/.dart_tool/
+app_v1/build/
+app_v1/.dart_tool/
+*.jks
+*.keystore
+**/android/key.properties

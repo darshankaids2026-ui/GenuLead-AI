@@ -1,97 +1,80 @@
-# OsteoCare AI · Flutter app
+# OsteoCare AI (Flutter, Android)
 
-Android companion app for the OsteoCare knee / foot-pressure wearable.
-ESP32 (50 Hz, 1 s batches) → Supabase `sensor_batches` (realtime) → this app.
-All analysis runs on the phone in `lib/analysis/` (pure Dart, unit-tested).
+Companion app for the OsteoCare wearable (ESP32 + 3 FSRs heel/ball/toe + MPU6050 on thigh and shank).
+**A screening and awareness tool, not a medical device.** It never diagnoses; when readings look
+concerning it suggests seeing a physiotherapist or doctor.
 
-Screening aid only. No diagnosis wording anywhere.
+The previous app (50 Hz `sensor_batches` pipeline) is kept in `../app_v1/`.
 
-## Run it
+## Data it uses (nothing renamed)
+
+| What | Where |
+|---|---|
+| Live + raw rows | `public.sensor_readings` (Realtime INSERT, filtered by `device_id`) |
+| History charts | RPC `public.readings_buckets(p_device, p_from, p_to, p_bucket_seconds)` |
+| AI advice | Edge Function `ai-recommend`: `POST {window, metrics, flags}` → `{summary, risk_level, recommendations[{title,detail}], see_professional}` |
+| Steps per day (optional) | RPC `public.daily_steps(...)` from `../supabase/app_setup.sql`. Without it, only today's steps are shown. |
+
+Only summary numbers and flags are sent to the AI, never raw rows.
+
+## Screens
+
+Onboarding (name + device ID, saved on the phone) → Home, Live, History, Insights (bottom nav) and
+Profile (tap the avatar). Profile has a **Demo data** switch that generates realistic walking data on
+the phone so the UI can be shown without hardware.
+
+## Run / build
+
+Keys come from `--dart-define`; they are never in the source. Use the **publishable** key only
+(`sb_publishable_…`). The app refuses a `sb_secret_…` / service_role key.
 
 ```bash
 flutter pub get
-flutter test            # analysis unit tests (synthetic normal + stiff-knee walks)
+flutter run \
+  --dart-define=SUPABASE_URL=https://nyroexkfqcgvwzyzkpaq.supabase.co \
+  --dart-define=SUPABASE_PUBLISHABLE_KEY=sb_publishable_xxx
+
 flutter analyze
+flutter test
 
-# Demo mode works with no hardware and no Supabase:
-flutter run
-
-# Live mode: pass the Supabase project URL + publishable/anon key
-flutter run --dart-define=SUPABASE_URL=https://xxxx.supabase.co \
-            --dart-define=SUPABASE_ANON_KEY=sb_publishable_xxx
+flutter build apk --release \
+  --dart-define=SUPABASE_URL=https://nyroexkfqcgvwzyzkpaq.supabase.co \
+  --dart-define=SUPABASE_PUBLISHABLE_KEY=sb_publishable_xxx
+# -> build/app/outputs/flutter-apk/app-release.apk
 ```
 
-The URL and key can also be typed in **Settings** (restart the app after saving).
-Never put the service_role / secret key in the app or firmware.
+Built without the defines, the app starts in demo mode.
 
-## What's in the app
+### Release signing
 
-| Tab | Simple view | Doctor view |
-|---|---|---|
-| **Live** | Gait score ring (last minute), foot heatmap, knee gauge, dominant zone, steps, cadence, activity, plain-language alerts, **Record walk**, **AI advice** | same |
-| **Tests** | Guided 30-s chair stand, Timed Up-and-Go, knee ROM, single-leg balance, with countdowns, auto-measured, saved with history | same |
-| **History** | Today vs step goal, weekly steps + score chart, session list | session detail adds: all metrics with reference ranges (out-of-range highlighted), knee gait-cycle mean ± SD, pressure-time curves, CoP path, clinical flags, fatigue, baseline vs follow-up |
-| **AI Advice** | Cards: summary, concerns, exercises, habits, footwear, see-a-doctor, disclaimer | same |
-| **Profile** | Simple / Doctor switch, calibration, patient details (PDF), data source, Supabase, sign-in | same |
+Create a keystore **outside the repo** once:
 
-Every session has **PDF report** and **CSV data** (computed metrics + raw 50 Hz samples) export.
+```bash
+keytool -genkey -v -keystore ~/keys/osteocare-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias osteocare
+```
 
-## AI advice
+Copy `android/key.properties.example` to `android/key.properties` (gitignored) and fill in the
+passwords and the keystore path. Without `key.properties`, release builds are signed with the debug key.
 
-The app calls the `ai-recommend` Edge Function with `schema: "v2"` and **only summary
-metrics + flags** (never raw samples). It replies with
-`{summary, concerns[], exercises[], lifestyle_tips[], footwear_tips[], see_doctor, reason}`.
-The system prompt says: screening tool, never diagnose, recommend a doctor when red flags
-persist (the app sends how many of the last 5 sessions had each flag).
-Deploy: `supabase functions deploy ai-recommend --no-verify-jwt` and set the
-`ANTHROPIC_API_KEY` (or `OPENAI_API_KEY`) secret. Without it, the app shows built-in tips
-labelled "AI not connected".
+## Code layout
 
-## Build an APK without installing anything
+```
+lib/core       theme (colours, fonts), config (dart-defines), router (go_router)
+lib/data       models, sensor_repository (Supabase + demo), ai_repository, synthetic demo data
+lib/analysis   gait.dart: step counting, metrics and rule-based screening flags (pure Dart, tested)
+lib/state      Riverpod providers (settings, live replay controller, history, insights, AI advice)
+lib/features   onboarding, home, live, history, insights, profile, shell (bottom nav)
+lib/widgets    cards, states (loading/empty/error), charts, footprint + leg graphics
+```
 
-`.github/workflows/app-apk.yml` builds, tests and uploads an installable APK on every push
-that touches `app/`. Add `SUPABASE_URL` and `SUPABASE_ANON_KEY` as repository secrets.
+## Notes and limits
 
-## One-time Supabase setup
-
-1. SQL Editor: run `supabase/supabase_setup.sql`, `supabase/website_setup.sql` (if not done),
-   then `supabase/migrations/20261127_001_gait_pipeline.sql`.
-2. Authentication → enable Email sign-in (the app's Settings has sign in / create account).
-
-New tables: `sensor_batches` (realtime), `gait_sessions`, `session_metrics`, `calibration`.
-`gait_sessions` is not called `sessions` because the FastAPI backend already owns a
-`sessions` table in the same database. A trigger copies every 10th batch sample into the
-old `sensor_readings` table so `live_view.html` and `readings_buckets()` keep working.
-
-## Firmware
-
-`firmware/knee_tracker/knee_tracker.ino`, `#define CLOUD_TARGET 2` (default now):
-fill in `WIFI_SSID`, `WIFI_PASSWORD`, `SUPABASE_URL`, `SUPABASE_KEY` (publishable key)
-and `DEVICE_ID` (must match the Device ID in the app's Settings).
-`CLOUD_TARGET 1` (FastAPI backend) and `0` (old per-row table) still work.
-
-## Code map
-
-| Path | What |
-|---|---|
-| `lib/analysis/constants.dart` | Every threshold, normal range, axis mapping and CoP coordinate |
-| `lib/analysis/models.dart` | Sample / batch / calibration types, firmware row parsing |
-| `lib/analysis/signal.dart` | Moving average, FSR → % body weight, complementary filter, CoP |
-| `lib/analysis/live_analyzer.dart` | Streaming analysis: knee angle, contact, steps, cadence, dominant zone, overload |
-| `lib/analysis/session_analysis.dart` | Gait events, per-stride metrics, gait-cycle curves, balance, fatigue, activity, flags, Gait Quality Score |
-| `lib/analysis/guided_tests.dart` | Chair-stand count, TUG timing, ROM, single-leg balance |
-| `lib/analysis/reference_ranges.dart` | Doctor table rows + reference ranges |
-| `lib/analysis/calibration.dart` | 4-step calibration capture + validation |
-| `lib/analysis/quality.dart` | Packet loss, real sample rate, saturation, sensor health |
-| `lib/analysis/synthetic.dart` | Synthetic gait generator (tests + demo CSVs) |
-| `lib/data/` | Demo replay, Supabase realtime, calibration + session storage, AI service, PDF/CSV export |
-| `lib/state/providers.dart` | Riverpod state; plays each 1 s batch out at 50 Hz for smooth UI |
-| `lib/ui/` | "Clinical Calm" black + beige theme, screens, heatmap, knee gauge |
-| `assets/demo/` | Demo recordings (regenerate: `dart run tool/gen_demo.dart`) |
-
-## Known limits
-
-- Thigh MPU6050 is not responding on the current board. The firmware reports
-  `thigh_ok=false`, and the app shows the knee angle as a shank-only **estimate**.
-- Check the IMU axis mapping on real hardware (see `AxisMapping` in `constants.dart`).
-- Pressure values are relative (% of the calibrated body-weight reference), not newtons.
+- **Live replay:** the ESP32 sends rows in ~2 s batches (or 1 s groups via the migration trigger).
+  The app queues them and plays them back at 5 rows/s; if it falls >3 s behind it skips ahead.
+- **One motion sensor:** when `single_mpu` is true the knee angle is labelled
+  "estimate (one motion sensor)" and the thigh column is marked as mirrored.
+- **Heel preload:** the prototype heel FSR reads high with no load. Step counting uses the signal's
+  own floor/top so a constant offset is not counted, but the "heel-heavy loading" flag carries a note.
+- **5 rows/s:** stiff-landing and hard-impact checks are rough at this rate.
+- Thresholds are prototype values in `lib/analysis/gait.dart`, matched to `backend/app/analysis.py`.
+- Fonts: Newsreader and Manrope (SIL OFL, licences in `assets/fonts/`), bundled, not downloaded.

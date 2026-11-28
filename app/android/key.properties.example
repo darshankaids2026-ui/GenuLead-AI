@@ -1,0 +1,6 @@
+# Copy to android/key.properties (gitignored) and fill in. Keep the .jks file
+# OUTSIDE the repository, e.g. C:\Users\<you>\keys\osteocare-release.jks
+storePassword=CHANGE_ME
+keyPassword=CHANGE_ME
+keyAlias=osteocare
+storeFile=C:/Users/YOU/keys/osteocare-release.jks

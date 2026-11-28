@@ -1,6 +1,7 @@
-# Builds and tests the Flutter app, and uploads a debug APK you can install.
+# Tests the Flutter app and uploads a release APK you can install.
 # Supabase settings come from repository secrets (Settings -> Secrets -> Actions):
-#   SUPABASE_URL, SUPABASE_ANON_KEY  (publishable key only, never service_role)
+#   SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY  (publishable key only, never the secret/service_role key)
+# The APK is signed with the debug key unless you add signing secrets yourself.
 name: app-apk
 on:
   push:
@@ -28,8 +29,8 @@ jobs:
       - run: >
           flutter build apk --release
           --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL }}
-          --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY }}
+          --dart-define=SUPABASE_PUBLISHABLE_KEY=${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
       - uses: actions/upload-artifact@v4
         with:
-          name: osteocare-apk
+          name: osteocare-ai-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
