@@ -58,9 +58,9 @@ passwords and the keystore path. Without `key.properties`, release builds are si
 
 ### GitHub Actions
 
-`.github/workflows/app-apk.yml` analyzes, tests and builds the APK on every push to `main`
-(artifact **OsteoCare-AI-apk**). Pushing a tag such as `v0.1.0` also publishes a GitHub Release
-with `OsteoCare-AI.apk` attached. Secrets it reads are listed at the top of the workflow;
+`.github/workflows/app-apk.yml` analyzes, tests and builds the APK on every push to `main` and
+publishes it as a GitHub Release. Newest APK:
+`https://github.com/darshankaids2026-ui/GenuLead-AI/releases/latest/download/OsteoCare-AI.apk` Secrets it reads are listed at the top of the workflow;
 only `SUPABASE_PUBLISHABLE_KEY` is required.
 
 ## Code layout

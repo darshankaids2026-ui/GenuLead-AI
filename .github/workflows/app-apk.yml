@@ -1,7 +1,9 @@
 # Builds the OsteoCare AI Android app.
 #  - Every push to main (app/ changes) or manual run: analyze, test, build a release APK
 #    and upload it as a workflow artifact.
-#  - Pushing a tag like v0.1.0 also publishes a GitHub Release with the APK attached.
+#  - Each successful build on main (and any v* tag) is published as a GitHub Release with
+#    OsteoCare-AI.apk attached. Stable download link for the newest one:
+#    https://github.com/<owner>/<repo>/releases/latest/download/OsteoCare-AI.apk
 #
 # Repository secrets (Settings -> Secrets and variables -> Actions):
 #   SUPABASE_PUBLISHABLE_KEY   required, sb_publishable_... (never the secret/service_role key)
@@ -72,11 +74,14 @@ jobs:
         with:
           name: OsteoCare-AI-apk
           path: app/build/app/outputs/flutter-apk/OsteoCare-AI.apk
-      - name: Publish GitHub Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" build/app/outputs/flutter-apk/OsteoCare-AI.apk \
-            --repo "$GITHUB_REPOSITORY" --title "OsteoCare AI ${GITHUB_REF_NAME}" \
-            --notes "Android APK. Install: download OsteoCare-AI.apk on your phone, open it and allow installs from this source. Screening and awareness tool, not a medical device."
+          VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="$GITHUB_REF_NAME"; else TAG="v${VERSION}-build.${GITHUB_RUN_NUMBER}"; fi
+          gh release create "$TAG" build/app/outputs/flutter-apk/OsteoCare-AI.apk \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "OsteoCare AI $TAG" \
+            --notes "Android APK for the OsteoCare AI knee-health screening prototype. Install: open this page on your Android phone, download OsteoCare-AI.apk, open it and allow installs from your browser when asked. Screening and awareness tool, not a medical device."
