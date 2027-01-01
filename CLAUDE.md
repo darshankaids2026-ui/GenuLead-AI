@@ -8,6 +8,7 @@ It is NOT a medical device: no diagnosis wording anywhere in code, UI or AI outp
 | Folder | What it is |
 |---|---|
 | `backend/` | FastAPI backend (deployed on Render as `osteocare-api`, repo github.com/HariPrakashCIT/OA). **Live code is in `backend/app/`**. The root-level `.py` / `.ino` files in `backend/` are older duplicate uploads – don't edit them. |
+| `web/` | **Project web page + dashboard** (plain HTML/CSS/JS, no build; see `web/README.md`). Demo data by default, or Supabase `sensor_readings`. `web/gait.js` is a port of `app/lib/analysis/gait.dart`: change both together. |
 | `firmware/knee_tracker/` | Current ESP32 sketch (Arduino IDE): 3 FSRs + 2 MPU6050 via TCA9548A + Wi-Fi upload. |
 | `app/` | **Flutter Android app "OsteoCare AI"** (2026-11-28, see `app/README.md`). Reads `sensor_readings` (Realtime) + `readings_buckets` RPC + `ai-recommend` default schema. Beige/black theme, Riverpod + go_router + fl_chart. Keys only via `--dart-define` (publishable key). Demo-data switch in Profile. |
 | `app_v1/` | Previous Flutter app (50 Hz `sensor_batches` pipeline, gait sessions, doctor view). Kept for reference. |
