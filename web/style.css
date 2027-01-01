@@ -130,6 +130,9 @@ dialog{border:0;border-radius:36px;background:var(--bg);color:var(--ink);padding
 }
 @media(max-width:480px){.bar1 .seg{order:5;width:100%}.num{font-size:30px}.hero .a3{width:300px}}
 
+.cmds{display:grid;gap:10px;margin:16px 0 12px}.cmds .btn{min-height:50px}.how{display:grid;gap:8px;margin-top:14px;list-style:decimal;padding-left:20px}.alert p+p{margin-top:6px}.stats.four .num{font-size:clamp(22px,2.2vw,28px)}.num .share{font-size:12px}
+@media(min-width:1100px){.cmds{grid-template-columns:repeat(3,1fr)}.stats.four{grid-template-columns:repeat(3,1fr)}.cmds .btn{font-size:14px}#now:has(+ [hidden]){grid-column:1/-1}#now:has(+ [hidden]) .stats{grid-template-columns:repeat(6,1fr)}}
+
 /* ---------- motion ---------- */
 @keyframes drop{from{opacity:0;transform:translateY(-70px) rotate(var(--r0))}to{opacity:1;transform:rotate(var(--r))}}
 @keyframes bob{50%{translate:0 -10px}}

@@ -16,13 +16,21 @@ test('stiff walk: limited bend, stiff landing and impacts flagged', () => {
   const m = G.computeMetrics(rows);
   assert.equal(G.overall(m, G.computeFlags(m)), 'attention');
 });
-test('one motion sensor: knee checks are skipped', () => {
-  const rows = G.demoRange(start, end, true).map(r => ({ ...r, single: true })), c = codes(rows);
+test('without both motion sensors there is no knee angle and no knee check', () => {
+  const rows = G.demoRange(start, end, true).map(r => ({ ...r, knee: null })), c = codes(rows);
   assert.ok(!c.includes('low_knee_rom_walking') && !c.includes('stiff_landing'));
   assert.equal(G.metricsForAi(G.computeMetrics(rows)).knee_rom_walking_deg, null);
 });
+test('one landing counts as one hard impact', () => {
+  const m = G.computeMetrics(G.demoRange(start, end, true));
+  assert.ok(m.hardImpacts > 150 && m.hardImpacts <= m.strikes + 8, `${m.hardImpacts} impacts, ${m.strikes} strikes`);
+});
+test('a sensor at the top of its range is flagged', () => {
+  const rows = G.demoRange(start, end, false).map(r => ({ ...r, heel: r.heel > 15000 ? 30000 : r.heel }));
+  assert.ok(codes(rows).includes('high_peak_pressure'));
+});
 test('heel sensor that reads high at rest does not count as steps', () => {
-  const rows = Array.from({ length: 300 }, (_, i) => ({ t: start + 200 * i, heel: 180 + i % 3, ball: 40, toe: 10, knee: null }));
+  const rows = Array.from({ length: 300 }, (_, i) => ({ t: start + 20 * i * 5, heel: 14000 + i % 3 * 100, ball: 3000, toe: 800, knee: null }));
   assert.equal(G.computeMetrics(rows).steps, 0);
 });
 test('too few rows gives no flags', () => {
@@ -30,10 +38,7 @@ test('too few rows gives no flags', () => {
   assert.deepEqual(G.computeFlags(m), []);
   assert.equal(G.overall(m, []), 'none');
 });
-test('rows without knee_angle get a tilt estimate that analysis ignores', () => {
-  const r = G.fromRow({ recorded_at: '2026-11-28T03:00:00Z', heel_kpa: '92', toe_kpa: null, knee_angle: null, shank_ax: 1, shank_ay: 0, shank_az: 1, single_mpu: true });
-  assert.equal(r.heel, 92); assert.equal(r.toe, null);
-  assert.ok(Math.abs(r.knee - 45) < 1e-9); assert.equal(r.kneeFromTilt, true);
-  const kept = G.fromRow({ recorded_at: '2026-11-28T03:00:00Z', knee_angle: '58.2' });
-  assert.equal(kept.knee, 58.2); assert.equal(kept.kneeFromTilt, false);
+test('a row from the ESP32 is read in the right order', () => {
+  const r = G.fromDevice([7, 1500, 100, 200, 300, 1, 2, 3, 4, 5, 6, null, null, null, null, null, null, null, 2], 1000);
+  assert.deepEqual([r.n, r.t, r.heel, r.ball, r.toe, r.thigh_ax, r.thigh_gz, r.shank_ax, r.knee, r.phase], [7, 2500, 100, 200, 300, 1, 6, null, null, 2]);
 });

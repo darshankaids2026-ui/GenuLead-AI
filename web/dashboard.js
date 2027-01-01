@@ -1,9 +1,9 @@
-/* Dashboard: demo data or a real device through Supabase (table sensor_readings, the same source as the Android app). */
+/* Dashboard: demo data, or the ESP32 directly over its own Wi-Fi (firmware/genu_lead_wifi). No internet needed. */
 (() => {
   'use strict';
   const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const DAY = 864e5, MAX_KPA = 300, ONLINE_MS = 15000, cap = s => s[0].toUpperCase() + s.slice(1), num = v => Number.isFinite(v);
+  const DAY = 864e5, MIN = 60000, cap = s => s[0].toUpperCase() + s.slice(1), num = v => Number.isFinite(v);
   const startOfDay = t => new Date(t).setHours(0, 0, 0, 0), addDays = (t, n) => { const d = new Date(t); d.setDate(d.getDate() + n); return d.getTime(); };
   const fmt = (v, d = 0) => num(v) ? (+v.toFixed(d) || 0).toLocaleString('en-IN', { maximumFractionDigits: d, minimumFractionDigits: d }) : '–';
   const clock = t => new Date(t).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -11,71 +11,69 @@
   /* ---------- settings, kept in this browser only ---------- */
   const store = { get(k) { try { return JSON.parse(localStorage.getItem('genu.' + k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem('genu.' + k, JSON.stringify(v)); } catch { /* private mode */ } } };
   const defaults = window.GENU_CONFIG || {};
-  let cfg = { name: '', url: '', key: '', device: '', ...defaults, ...store.get('config') };
-  let demo = store.get('demo') !== false || !cfg.key, stiff = false, tab = 'home', run = 0;
+  let cfg = { name: '', device: '', onDevice: false, ai: {}, ...defaults, name: store.get('name') ?? defaults.name ?? '' };
+  if (!cfg.onDevice) cfg.device = store.get('device') || cfg.device;
+  let demo = store.get('demo') ?? !cfg.onDevice, stiff = false, tab = 'home', run = 0;
 
-  /* ---------- sources: both offer the same five calls ---------- */
+  /* ---------- sources: both offer the same calls ---------- */
   const demoSource = {
     // Demo history always ends at 6:30 in the evening, so the charts are full at any hour.
     now: () => startOfDay(Date.now()) + 18.5 * 36e5,
-    rows: async min => { const end = Math.floor(Date.now() / 52000) * 52000; return Gait.demoRange(end - min * 60000, end, stiff); },
+    rows: async min => { const end = Math.floor(Date.now() / 52000) * 52000; return Gait.demoRange(end - min * MIN, end, stiff); },
     buckets: async (a, b, s) => Gait.demoBuckets(a, Math.min(b, demoSource.now()), s, stiff),
     steps: async days => days.map(d => Gait.demoSteps(d, demoSource.now())),
-    advice: async (_, __, flags) => sampleAdvice(flags),
   };
-  async function call(path, opt = {}) {
-    let r;
-    try { r = await fetch(cfg.url.replace(/\/+$/, '') + path, { ...opt, signal: AbortSignal.timeout(opt.wait || 20000), headers: { apikey: cfg.key, 'Content-Type': 'application/json', ...opt.headers } }); }
-    catch (e) { throw new Error(e.name === 'TimeoutError' ? 'Supabase took too long to answer. Check the connection and try again.' : 'Could not reach Supabase. Check the internet connection and the project URL.'); }
-    const body = await r.json().catch(() => null);
-    if (!r.ok) { const e = new Error(r.status === 401 ? 'Supabase refused the key. Check the publishable key.' : body?.error || body?.message || `Supabase answered with error ${r.status}.`); e.status = r.status; throw e; }
-    return body;
-  }
-  const rest = q => call(`/rest/v1/sensor_readings?select=*&device_id=eq.${encodeURIComponent(cfg.device)}&${q}`);
-  const rpc = (f, a) => call(`/rest/v1/rpc/${f}`, { method: 'POST', body: JSON.stringify(a) });
-  const iso = t => new Date(t).toISOString();
-  const liveSource = {
+  const deviceSource = {
     now: () => Date.now(),
-    async rows(min) {
-      const from = encodeURIComponent(iso(Date.now() - min * 60000)), out = [];
-      while (out.length < 18000) {          // Supabase returns at most 1,000 rows a call
-        const page = await rest(`recorded_at=gte.${from}&order=recorded_at.desc,id.desc&limit=1000&offset=${out.length}`);
-        out.push(...page); if (page.length < 1000) break;
+    rows: async min => { const from = Date.now() - min * MIN; return all.filter(r => r.t >= from); },
+    async buckets(from, to, sec) {
+      const out = new Map();
+      for (const m of minutes) {
+        if (m.t < from || m.t >= to) continue;
+        const k = from + Math.floor((m.t - from) / (sec * 1000)) * sec * 1000, b = out.get(k) || { t: k, n: 0, heel: 0, ball: 0, toe: 0, peak: 0, kneeSum: 0, kneeN: 0, kneeMin: null, kneeMax: null };
+        for (const f of ['n', 'heel', 'ball', 'toe', 'kneeSum', 'kneeN']) b[f] += m[f];
+        b.peak = Math.max(b.peak, m.peak);
+        if (m.kneeN) { b.kneeMin = Math.min(b.kneeMin ?? 999, m.kneeMin); b.kneeMax = Math.max(b.kneeMax ?? 0, m.kneeMax); }
+        out.set(k, b);
       }
-      return out.reverse().map(Gait.fromRow);
+      return [...out.values()].map(b => ({ t: b.t, heel: b.heel / b.n, ball: b.ball / b.n, toe: b.toe / b.n, peak: b.peak, kneeAvg: b.kneeN ? b.kneeSum / b.kneeN : null, kneeMin: b.kneeMin, kneeMax: b.kneeMax }));
     },
-    async buckets(a, b, s) {
-      const r = await rpc('readings_buckets', { p_device: cfg.device, p_from: iso(a), p_to: iso(b), p_bucket_seconds: s });
-      return r.map(x => ({ t: Date.parse(x.bucket), heel: x.heel, ball: x.ball, toe: x.toe, peak: Math.max(x.heel_peak ?? 0, x.ball_peak ?? 0, x.toe_peak ?? 0), kneeAvg: x.knee_avg, kneeMin: x.knee_min, kneeMax: x.knee_max }));
-    },
-    async steps(days) {
-      const r = await rpc('daily_steps', { p_device: cfg.device, p_from: iso(days[0]), p_to: iso(addDays(days.at(-1), 1)), p_utc_offset_minutes: -new Date().getTimezoneOffset() });
-      const by = Object.fromEntries(r.map(x => [x.day, +x.steps]));
-      return days.map(d => { const t = new Date(d); return by[`${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`] ?? 0; });
-    },
-    async advice(windowName, metrics, flags) {
-      const body = JSON.stringify({ window: windowName, metrics: Gait.metricsForAi(metrics), flags: flags.map(({ code, severity, message, value }) => ({ code, severity, message, value })) });
-      let a;
-      try { a = await call('/functions/v1/ai-recommend', { method: 'POST', body, wait: 45000 }); }
-      catch (e) {
-        if (e.status === 404) throw new Error('The AI function is not set up yet. Deploy ai-recommend in Supabase.');
-        if (e.status === 401) throw new Error('The AI function refused the request. Turn off "Verify JWT" for ai-recommend in Supabase.');
-        throw e;
-      }
-      if (!a?.summary) throw new Error('The AI answer came back in a form this page cannot read. Ask again.');
-      return a;
-    },
+    // The ESP32 counts one foot, so walking steps are twice that.
+    steps: async days => days.map(d => { const end = addDays(d, 1); return 2 * minutes.reduce((s, m) => s + (m.t >= d && m.t < end ? m.steps : 0), 0); }),
   };
-  const src = () => demo ? demoSource : liveSource;
 
-  function sampleAdvice(flags) {
+  /* ---------- history: one summary a minute, kept in this browser for 8 days ---------- */
+  let minutes = (store.get('minutes') || []).filter(m => m.t > Date.now() - 8 * DAY), savedAt = 0;
+  function remember(r, newSteps) {
+    const t = Math.floor(r.t / MIN) * MIN; let m = minutes.at(-1);
+    if (!m || m.t !== t) { m = { t, n: 0, heel: 0, ball: 0, toe: 0, peak: 0, kneeSum: 0, kneeN: 0, kneeMin: 0, kneeMax: 0, steps: 0 }; minutes.push(m); }
+    m.n++; m.heel += r.heel; m.ball += r.ball; m.toe += r.toe; m.peak = Math.max(m.peak, r.heel, r.ball, r.toe); m.steps += newSteps;
+    if (num(r.knee)) { m.kneeMin = m.kneeN ? Math.min(m.kneeMin, r.knee) : r.knee; m.kneeMax = Math.max(m.kneeMax, r.knee); m.kneeSum += r.knee; m.kneeN++; }
+  }
+  function saveMinutes() { if (minutes.length && !demo) store.set('minutes', minutes); savedAt = Date.now(); }
+  addEventListener('pagehide', saveMinutes);
+
+  /* ---------- advice: built-in tips, or the AI function when it is set up and reachable ---------- */
+  async function getAdvice(metrics, flags) {
+    const { url, key } = cfg.ai || {};
+    if (demo || !url || !key) return tips(flags);
+    try {
+      const body = JSON.stringify({ window: windowName(), metrics: Gait.metricsForAi(metrics), flags: flags.map(({ code, severity, message, value }) => ({ code, severity, message, value })) });
+      const r = await fetch(url, { method: 'POST', body, headers: { apikey: key, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(30000) }), a = await r.json();
+      if (r.ok && a?.summary) return a;
+    } catch { /* no internet: use the built-in tips */ }
+    return { ...tips(flags), note: 'The AI could not be reached, so these are the built-in tips.' };
+  }
+  const src = () => demo ? demoSource : deviceSource;
+
+  function tips(flags) {
     const has = (...c) => flags.some(f => c.includes(f.code)), bad = flags.some(f => f.severity === 'attention'), r = [];
     if (has('low_knee_rom_walking', 'stiff_landing')) r.push(['Gentle knee bends daily', 'Heel slides and sit-to-stands keep the knee moving through its range. Stop if they hurt.']);
     if (has('heel_dominant_load', 'high_peak_pressure', 'hard_impacts')) r.push(['Soften each landing', 'Take slightly shorter steps and let the knee bend a little as the heel lands. Cushioned shoes help.']);
     if (has('side_to_side_wobble')) r.push(['Balance practice', 'Stand on one leg near a wall for 20 to 30 seconds, three times a side.']);
     r.push(['Strengthen the thigh', 'Straight-leg raises, two sets of ten, support the knee. Build up slowly over a few weeks.'], ['Break up long sitting', 'Stand and walk for a few minutes every 30 to 45 minutes.']);
     return {
-      sample: true, risk_level: !flags.length ? 'low' : bad ? 'attention' : 'watch',
+      builtIn: true, risk_level: !flags.length ? 'low' : bad ? 'attention' : 'watch',
       summary: flags.length ? `The sensors showed ${flags.length} pattern${flags.length > 1 ? 's' : ''} worth watching. These are screening signals, not a diagnosis.` : 'The readings look steady, with no patterns flagged. Keep up regular, comfortable walking.',
       recommendations: r.slice(0, 4).map(([title, detail]) => ({ title, detail })),
       see_professional: bad ? 'Book a check with a physiotherapist or doctor if these patterns keep showing up, or sooner with pain, swelling, locking or the knee giving way.' : 'See a physiotherapist or doctor if you notice pain, swelling, locking or the knee giving way.',
@@ -90,10 +88,10 @@
     const o = charts.get(el); if (!o || !el.clientWidth) return;
     const pts = o.lines.flatMap(l => l.pts).filter(q => num(q[1]));
     if (pts.length < 2) { el.innerHTML = `<p class="none">${esc(o.empty)}</p>`; return; }
-    const W = el.clientWidth, H = 210, L = 38, R = 10, B = 28, hi = Math.max(o.min, ...pts.map(q => q[1]));
-    const step = [5, 10, 20, 50, 100, 200, 500, 1000].find(s => hi / s <= 4.01) || 2000, top = Math.ceil(hi / step) * step;
-    const x = t => L + (t - o.from) / (o.to - o.from) * (W - L - R), y = v => 10 + (1 - Math.max(0, v) / top) * (H - B - 10);
-    let s = ''; for (let v = 0; v <= top; v += step) s += `<path d="M${L} ${y(v)}H${W}" stroke="#CDBFA6" stroke-dasharray="3 5"/><text x="${L - 9}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+    const W = el.clientWidth, H = 210, L = top_ => top_ >= 1000 ? 54 : 34, R = 10, B = 28, hi = Math.max(o.min, ...pts.map(q => q[1]));
+    const step = [20, 50, 100, 5000, 10000].find(s => hi / s <= 4.01) || 20000, top = Math.ceil(hi / step) * step, left = L(top);
+    const x = t => left + (t - o.from) / (o.to - o.from) * (W - left - R), y = v => 10 + (1 - Math.max(0, v) / top) * (H - B - 10);
+    let s = ''; for (let v = 0; v <= top; v += step) s += `<path d="M${left} ${y(v)}H${W}" stroke="#CDBFA6" stroke-dasharray="3 5"/><text x="${left - 9}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`;
     s += o.ticks.map(([t, n], i) => `<text x="${x(t)}" y="${H - 6}" text-anchor="${i === 0 ? 'start' : i === o.ticks.length - 1 ? 'end' : 'middle'}">${esc(n)}</text>`).join('');
     for (const l of o.lines) {
       const parts = []; let prev = null;
@@ -110,59 +108,96 @@
   $$('.chart').forEach(e => watchSize.observe(e));
 
   /* ---------- live readings ---------- */
-  let recent = [], queue = [], lastId = null, lastSeen = 0, timer = 0, poller = 0, frame = 0;
+  let all = [], lastRow = 0, boot = null, clockStart = 0, device = null, fails = 0, connected = false, timer = 0, poller = 0, chartAt = 0;
+  const lastMinute = () => { const end = all.at(-1)?.t; let i = all.length; while (i > 0 && all[i - 1].t > end - MIN) i--; return all.slice(i); };
 
   const zones = ['heel', 'ball', 'toe'];
-  $('#homeBars').innerHTML = zones.map(z => `<div class="bar"><div class="row"><span class="soft sm">${cap(z)}</span><span class="v"><span data-t="${z}"></span><small>kPa</small></span></div><div class="track"><b data-w="${z}"></b></div></div>`).join('');
-  $('#liveVals').innerHTML = [...zones].reverse().map(z => `<div class="row"><span class="soft sm">${cap(z)}</span><span style="font-size:17px;font-variant-numeric:tabular-nums"><span data-t="${z}"></span><small style="font-size:10px"> kPa</small></span></div>`).join('');
+  $('#homeBars').innerHTML = zones.map(z => `<div class="bar"><div class="row"><span class="soft sm">${cap(z)}</span><span class="v"><span data-t="${z}"></span><small data-s="${z}"></small></span></div><div class="track"><b data-w="${z}"></b></div></div>`).join('');
+  $('#liveVals').innerHTML = [...zones].reverse().map(z => `<div class="row"><span class="soft sm">${cap(z)}</span><span style="font-size:17px;font-variant-numeric:tabular-nums"><span data-t="${z}"></span><small class="soft" style="font-size:12px;margin-left:5px" data-s="${z}"></small></span></div>`).join('');
   function show(r) {
-    const v = z => r ? r[z] : null;
+    const v = z => r ? r[z] : null, max = Gait.T.maxPressure, load = r ? r.heel + r.ball + r.toe : 0;
+    $$('[data-s]').forEach(e => { e.textContent = load > 0 ? `${Math.round(v(e.dataset.s) / load * 100)}%` : ''; });
     $$('[data-t]').forEach(e => { e.textContent = fmt(v(e.dataset.t)); });
-    $$('[data-w]').forEach(e => { e.style.width = `${Math.min(100, (v(e.dataset.w) || 0) / MAX_KPA * 100)}%`; });
-    $$('#foot [data-z]').forEach(c => c.setAttribute('opacity', Math.min(1, (v(c.dataset.z) || 0) / MAX_KPA * 1.3)));
+    $$('[data-w]').forEach(e => { e.style.width = `${Math.min(100, (v(e.dataset.w) || 0) / max * 100)}%`; });
+    $$('#foot [data-z]').forEach(c => c.setAttribute('opacity', Math.min(1, (v(c.dataset.z) || 0) / max * 1.5)));
     $$('[data-knee]').forEach(e => { e.textContent = r && num(r.knee) ? `${Math.round(r.knee)}°` : '–'; });
-    $$('[data-knee-note]').forEach(e => { e.textContent = !r ? 'no reading yet' : r.kneeFromTilt ? 'rough estimate from sensor tilt' : r.single ? 'estimate (one motion sensor)' : 'from both motion sensors'; });
+    $$('[data-knee-note]').forEach(e => { e.textContent = !r ? 'no reading yet' : num(r.knee) ? 'from both motion sensors' : 'needs both motion sensors'; });
     $('#shin').setAttribute('transform', `rotate(${r?.knee || 0} 60 96)`);
-    $('#imuNote').textContent = r?.single ? 'Only the shin sensor is working, so the thigh column mirrors the shin.' : 'Acceleration in g, rotation in degrees a second';
+    $('#imuNote').textContent = `Acceleration in g, rotation in degrees a second${!demo && device ? `. Sensors read ${fmt(device.reads)} times a second` : ''}`;
     $('#imu').innerHTML = [['ax', 'X', 'g', 2], ['ay', 'Y', 'g', 2], ['az', 'Z', 'g', 2], ['gx', 'X', '°/s', 0], ['gy', 'Y', '°/s', 0], ['gz', 'Z', '°/s', 0]].map(([k, n, u, p]) => `<tr><td>${n}<small>${u}</small></td><td>${fmt(r?.['thigh_' + k], p)}</td><td>${fmt(r?.['shank_' + k], p)}</td></tr>`).join('');
-    const sp = recent.slice(-50).filter(q => num(q.knee));
+    const sp = all.slice(-500).filter((q, i) => i % 5 === 0 && num(q.knee));
+    $('#phase_').textContent = r ? Gait.PHASES[r.phase] : 'No reading yet';
+    const d = device, st = d?.step;
+    $('#stepStats').innerHTML = [[fmt(d?.steps), '', 'Steps on this foot'], [st ? fmt(120000 / st.ms) : '–', 'a min', 'Cadence'], [st ? fmt(st.stance) : '–', '%', 'Time on the ground'], [st ? esc(st.contact) : '–', '', 'Landed first on'], [st?.knee ? `${st.knee[0]}–${st.knee[1]}` : '–', '°', 'Knee, last step'], [st ? fmt(st.swing) : '–', '°/s', 'Fastest shin swing']].map(([v, u, k]) => `<div><div class="num">${v}<small>${v === '–' ? '' : u}</small></div><span class="soft sm">${k}</span></div>`).join('');
     $('#spark').innerHTML = sp.length > 1 ? `<path d="M${sp.map((q, i) => `${i * 200 / (sp.length - 1)} ${96 - Math.min(90, q.knee)}`).join('L')}" fill="none" stroke="#1D1C1A" stroke-width="2" vector-effect="non-scaling-stroke"/>` : '';
   }
   function minuteCharts() {
-    const to = recent.at(-1)?.t ?? Date.now(), o = { from: to - 60000, to, ticks: [[to - 60000, '60 s ago'], [to - 30000, '30 s'], [to, 'Now']], maxGap: 2500, empty: 'The chart fills in as readings arrive.' };
+    const recent = lastMinute().filter((_, i) => i % 2 === 0), to = recent.at(-1)?.t ?? Date.now(), o = { from: to - 60000, to, ticks: [[to - 60000, '60 s ago'], [to - 30000, '30 s'], [to, 'Now']], maxGap: 1000, empty: 'The chart fills in as readings arrive.' };
     chart($('#liveKnee'), { ...o, min: 60, label: 'Knee angle over the last minute', lines: [{ pts: recent.map(r => [r.t, r.knee]) }] });
-    chart($('#livePress'), { ...o, min: 200, label: 'Highest pressure over the last minute', lines: [{ pts: recent.map(r => [r.t, Math.max(r.heel ?? 0, r.ball ?? 0, r.toe ?? 0)]), fill: true }] });
+    chart($('#livePress'), { ...o, min: 20000, label: 'Highest pressure over the last minute', lines: [{ pts: recent.map(r => [r.t, Math.max(r.heel ?? 0, r.ball ?? 0, r.toe ?? 0)]), fill: true }] });
   }
-  function step() {                                  // 5 readings a second, as stored
-    let r;
-    if (demo) r = Gait.demoReading(Math.floor(Date.now() / 200) * 200, stiff);
-    else { if (queue.length > 15) recent.push(...queue.splice(0, queue.length - 5)); r = queue.shift(); setStatus(); }
-    if (!r) return;
-    recent.push(r); recent = recent.filter(q => q.t > r.t - 60000);
-    show(r);
-    if (tab === 'live' && frame++ % 3 === 0) minuteCharts();
+  function refresh() { show(all.at(-1) || null); if (tab === 'live' && Date.now() - chartAt > 500) { chartAt = Date.now(); minuteCharts(); } }
+  function demoStep() {
+    const from = all.at(-1).t + 20, to = Date.now();
+    all.push(...Gait.demoRange(from, to, stiff)); if (all.length > 4000) all.splice(0, 900);
+    device = { steps: Math.floor((to - demoStart) / 52000 * 40 / Gait.STRIDE_S), step: { ms: 1100, stance: 62, contact: 'Heel', swing: stiff ? 130 : 260, knee: stiff ? [4, 28] : [4, 64] } };
+    refresh();
   }
+  let demoStart = Date.now();
+
+  /** Asks the ESP32 for every reading since the last one, about ten times a second. */
   async function poll(id) {
-    let wait = 1000;
+    let wait = 90;
     try {
-      const rows = await rest(lastId === null ? 'order=id.desc&limit=300' : `id=gt.${lastId}&order=id.asc&limit=500`);
+      const r = await fetch(`${cfg.device.replace(/\/+$/, '')}/data?since=${lastRow}`, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+      if (!r.ok) throw new Error(String(r.status));
+      const d = await r.json(); if (id !== run) return;
+      const fresh = boot !== d.boot, before = fresh ? d.steps : Math.min(device.steps, d.steps);
+      if (fresh) { boot = d.boot; clockStart = Date.now() - d.ms; lastRow = 0; if (all.length) all = []; }   // first contact, or the ESP32 restarted
+      device = d; fails = 0;
+      const rows = d.rows.filter(x => x[0] > lastRow).map(x => Gait.fromDevice(x, clockStart));
+      rows.forEach((x, i) => { all.push(x); remember(x, i === rows.length - 1 ? d.steps - before : 0); });
+      if (rows.length) lastRow = rows.at(-1).n;
+      if (all.length > 46500) all.splice(0, 1500);
+      if (Date.now() - savedAt > 15000) saveMinutes();
+      if (!connected) { connected = true; fail(null, 'link'); if (tab !== 'live') load[tab](run); }
+      fail(problems(d, all.at(-1)), 'sensors'); refresh();
+    } catch {
       if (id !== run) return;
-      if (rows.length) {
-        if (lastId === null) { rows.reverse(); recent = rows.map(Gait.fromRow); recent = recent.filter(q => q.t > recent.at(-1).t - 60000); show(recent.at(-1)); minuteCharts(); } else queue.push(...rows.map(Gait.fromRow));
-        lastId = rows.at(-1).id; lastSeen = Date.parse(rows.at(-1).recorded_at);
-      } else if (lastId === null) lastId = 0;
-      fail(null, 'live');
-    } catch (e) { if (id !== run) return; fail(e, 'live'); wait = 8000; }
+      wait = 1000;
+      if (++fails >= 2) { connected = false; fail(['The ESP32 is not answering. Check that it is switched on and that you are on the Wi-Fi network “genu lead ai”. Trying again…'], 'link'); fail(null, 'sensors'); }
+    }
     setStatus();
-    poller = setTimeout(() => poll(id), document.hidden ? 10000 : wait);
+    poller = setTimeout(() => poll(id), wait);
+  }
+  /** Wiring faults the sketch can detect, in words that say what to check. */
+  function problems(d, r) {
+    const out = [], name = ['Heel', 'Ball', 'Toe'];
+    if (r && r.thigh_ax === null) out.push('The thigh motion sensor is not responding. Check its wires.');
+    if (r && r.shank_ax === null) out.push(`The shin motion sensor is not responding. Check its wires.${d.mux ? '' : ' Without the multiplexer, its AD0 pin must go to 3.3V and the thigh sensor’s AD0 to GND.'}`);
+    d.rest.forEach((mv, i) => { if (mv > d.restLimit) out.push(`The ${name[i].toLowerCase()} pressure sensor read ${fmt(mv)} mV with no load, so its values are too high. Check its resistor to GND, lift the foot, then set pressure to 0.`); });
+    return out.length ? out : null;
   }
   function setStatus() {
-    const online = Date.now() - lastSeen < ONLINE_MS;
-    $('#pill').classList.toggle('off', !demo && !online); $$('[data-demo]').forEach(e => { e.hidden = !demo; });
-    $('#status').textContent = demo ? 'Demo data' : online ? 'Online' : lastSeen ? `Offline since ${new Date(lastSeen).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })}` : `No readings from ${cfg.device} yet`;
+    $('#pill').classList.toggle('off', !demo && !connected); $$('[data-demo]').forEach(e => { e.hidden = !demo; }); $('#controls').hidden = demo;
+    $('#status').textContent = demo ? 'Demo data' : connected ? 'Online' : 'Not connected';
+    $$('[data-cmd]').forEach(b => { b.disabled = !connected; });
   }
   const errors = {};
-  function fail(e, where) { if (e) errors[where] = e.message; else delete errors[where]; const m = Object.values(errors)[0]; $('#error').hidden = !m; $('#error').textContent = m || ''; }
+  function fail(list, where) {
+    if (list) errors[where] = list; else delete errors[where];
+    const html = Object.values(errors).flat().map(m => `<p>${esc(m)}</p>`).join('');
+    if ($('#error').innerHTML !== html) $('#error').innerHTML = html;
+    $('#error').hidden = !html;
+  }
+  $('#controls').onclick = async e => {
+    const c = e.target.closest('[data-cmd]')?.dataset.cmd; if (!c) return;
+    const say = m => { $('#cmdNote').textContent = m; };
+    try {
+      const r = await fetch(`${cfg.device.replace(/\/+$/, '')}/command?do=${c}`, { method: 'POST', signal: AbortSignal.timeout(3000) }); if (!r.ok) throw 0;
+      say({ t: 'Pressure set to 0. Put the foot down again.', z: 'Knee angle set to 0.', r: 'Step count restarted.' }[c]);
+    } catch { say('The ESP32 did not answer. Try again.'); }
+  };
 
   /* ---------- home ---------- */
   async function loadHome(id) {
@@ -175,16 +210,15 @@
       $('#stepDays').innerHTML = days.map((d, i) => `<span class="${i === 6 ? 'today' : ''}">${esc(name(d))}</span>`).join('');
     };
     drawSteps(new Array(7).fill(null), 'Counting steps…');
-    src().steps(days).then(s => { if (id === run) drawSteps(s, 'Estimated from heel strikes on one foot'); })
-      .catch(e => { if (id === run) drawSteps(new Array(7).fill(null), e.status === 404 ? 'To count steps, run supabase/app_setup.sql once in Supabase.' : e.message); });
+    src().steps(days).then(s => { if (id === run) drawSteps(s, demo ? 'Twice the steps counted on one foot' : 'Twice the steps counted on one foot, while this page was open'); })
+      .catch(e => { if (id === run) drawSteps(new Array(7).fill(null), e.message); });
     try {
       const b = await src().buckets(days[0], addDays(today, 1), 3600); if (id !== run) return;
       const pts = days.map(d => { const r = b.filter(x => x.t >= d && x.t < addDays(d, 1) && num(x.kneeMax) && num(x.kneeMin)).map(x => x.kneeMax - x.kneeMin); return [d, r.length ? Gait.percentile(r, .9) : null]; });
       const have = pts.filter(p => num(p[1]));
       $('#rom').textContent = have.length ? `${Math.round(have.at(-1)[1])}°` : '–';
-      chart($('#romChart'), { from: days[0], to: days[6], min: 60, maxGap: 1.5 * DAY, label: 'Knee range of motion by day', empty: 'No knee angles are stored for this week.', ticks: days.map(d => [d, name(d)]), lines: [{ pts, fill: true }] });
-      fail(null, 'home');
-    } catch (e) { if (id === run) fail(e, 'home'); }
+      chart($('#romChart'), { from: days[0], to: days[6], min: 60, maxGap: 1.5 * DAY, label: 'Knee range of motion by day', empty: pts.length ? 'The chart starts after a second day of walking.' : 'No knee angles saved this week yet. Keep this page open while you walk.', ticks: days.map(d => [d, name(d)]), lines: [{ pts, fill: true }] });
+      } catch (e) { if (id === run) fail([e.message], 'home'); }
   }
 
   /* ---------- history ---------- */
@@ -202,44 +236,44 @@
       const b = await src().buckets(from, to, sec); if (id !== run || mine !== histRun) return;
       const o = { from, to, ticks, maxGap: range === '7d' ? 12 * 36e5 : sec * 2500 }, avg = x => Gait.mean([x.heel, x.ball, x.toe].filter(num));
       const peak = b.length ? Math.max(...b.map(x => x.peak)) : null, knee = b.map(x => x.kneeMax).filter(num);
-      $('#histNote').textContent = b.length ? `Highest pressure ${fmt(peak)} kPa. ${knee.length ? `Deepest knee bend ${fmt(Math.max(...knee))}°.` : 'No knee angles stored.'}` : 'No readings in this period. Pick another day.';
-      chart($('#pChart'), { ...o, min: 100, label: 'Average and highest foot pressure', empty: 'No pressure readings in this period.', lines: [{ pts: b.map(x => [x.t, x.peak]), dash: true }, { pts: b.map(x => [x.t, avg(x)]), fill: true }] });
-      chart($('#kChart'), { ...o, min: 60, label: 'Average and highest knee angle', empty: b.length ? 'The device did not store knee angles in this period.' : 'No knee readings in this period.', lines: [{ pts: b.map(x => [x.t, x.kneeMax]), dash: true }, { pts: b.map(x => [x.t, x.kneeAvg]), fill: true }] });
+      $('#histNote').textContent = b.length ? `Highest pressure ${fmt(peak)}. ${knee.length ? `Deepest knee bend ${fmt(Math.max(...knee))}°.` : 'No knee angles, because one motion sensor was missing.'}` : `No readings in this period.${demo ? '' : ' History is saved in this browser while the page is open.'}`;
+      chart($('#pChart'), { ...o, min: 20000, label: 'Average and highest foot pressure', empty: 'No pressure readings in this period.', lines: [{ pts: b.map(x => [x.t, x.peak]), dash: true }, { pts: b.map(x => [x.t, avg(x)]), fill: true }] });
+      chart($('#kChart'), { ...o, min: 60, label: 'Average and highest knee angle', empty: 'No knee angles in this period.', lines: [{ pts: b.map(x => [x.t, x.kneeMax]), dash: true }, { pts: b.map(x => [x.t, x.kneeAvg]), fill: true }] });
       fail(null, 'history');
-    } catch (e) { if (id === run && mine === histRun) { $('#histNote').textContent = ''; fail(e, 'history'); } }
+    } catch (e) { if (id === run && mine === histRun) { $('#histNote').textContent = ''; fail([e.message], 'history'); } }
   }
 
   /* ---------- insights ---------- */
-  let win = '15', result = null, insRun = 0;
-  const windowName = () => win === '15' ? 'last 15 minutes' : 'last hour';
+  let win = '5', result = null, insRun = 0;
+  const windowName = () => `last ${win} minutes`;
   function pillOf(t, c = '') { $('#overall').textContent = t; $('#overall').className = `pill ${c}`; }
   async function loadInsights(id) {
-    const mine = ++insRun; press('#window', win); result = null; $('#ask').disabled = true; $('#ask').textContent = 'Get AI advice'; $('#advice').innerHTML = ''; pillOf('Reading…'); $('#count').textContent = ''; $('#sumNote').textContent = ''; $('#stats').innerHTML = ''; $('#flags').innerHTML = ''; $('#kneeSkip').hidden = true;
-    $('#askNote').textContent = demo ? 'In demo mode this shows sample advice written for the demo, not an AI answer.' : 'Only the numbers on this page are sent, never raw readings.';
+    const mine = ++insRun; press('#window', win); result = null; $('#ask').disabled = true; $('#ask').textContent = 'Get advice'; $('#advice').innerHTML = ''; pillOf('Reading…'); $('#count').textContent = ''; $('#sumNote').textContent = ''; $('#stats').innerHTML = ''; $('#flags').innerHTML = ''; $('#kneeSkip').hidden = true;
+    $('#askNote').textContent = !demo && cfg.ai?.url ? 'Only the numbers on this page are sent to the AI, never raw readings.' : 'Built-in tips based on the patterns found. Not an AI answer.';
     try {
       const rows = await src().rows(+win); if (id !== run || mine !== insRun) return;
       const m = Gait.computeMetrics(rows), f = Gait.computeFlags(m), o = Gait.overall(m, f); fail(null, 'insights');
       if (o === 'none') {
         pillOf('Not enough data');
-        $('#sumNote').textContent = m.samples ? `Only ${m.samples} readings in the ${windowName()}. Walk for a few minutes, then open this page again.` : `No readings in the ${windowName()}. Wear the device and walk for a few minutes.`;
+        $('#sumNote').textContent = m.samples ? 'Walk for a few minutes with this page open, then press 5 min again.' : 'No readings yet. Connect the ESP32 and walk for a few minutes.';
         return;
       }
       result = { m, f }; $('#ask').disabled = false;
       pillOf({ good: 'Looking steady', watch: 'Worth watching', attention: 'Needs attention' }[o], o); $('#count').textContent = f.length;
       $('#sumNote').textContent = `${fmt(m.samples)} readings, ${fmt(m.walkingMin, 1)} min of walking`;
-      $('#kneeSkip').hidden = m.kneeReliable;
-      $('#stats').innerHTML = [['Steps, estimated', fmt(m.steps), ''], ['Cadence', fmt(m.cadence), 'a min'], ['Knee range', m.kneeReliable ? fmt(m.kneeRom) : '–', '°'], ['Peak pressure', fmt(m.peakKpa), 'kPa'], ['Hard impacts', fmt(m.hardImpacts), ''], ['Heel, ball, toe', m.heelShare === null ? '–' : [m.heelShare, m.ballShare, m.toeShare].map(v => Math.round(v * 100)).join(' / '), '%']].map(([k, v, u]) => `<div><div class="num">${v}<small>${u}</small></div><span class="soft sm">${k}</span></div>`).join('');
+      $('#kneeSkip').hidden = m.kneeKnown;
+      $('#stats').innerHTML = [['Steps, estimated', fmt(m.steps), ''], ['Cadence', fmt(m.cadence), 'a min'], ['Knee range', fmt(m.kneeRom), num(m.kneeRom) ? '°' : ''], ['Peak pressure', fmt(m.peak), ''], ['Hard impacts', fmt(m.hardImpacts), ''], ['Heel, ball, toe', m.heelShare === null ? '–' : [m.heelShare, m.ballShare, m.toeShare].map(v => Math.round(v * 100)).join(' / '), '%']].map(([k, v, u]) => `<div><div class="num">${v}<small>${u}</small></div><span class="soft sm">${k}</span></div>`).join('');
       $('#flags').innerHTML = f.length ? f.map(x => `<div class="card flag"><div class="row"><strong>${esc(x.title)}</strong><span class="pill ${x.severity}">${x.severity === 'watch' ? 'Watch' : 'Attention'}</span></div><p>${esc(x.message)}</p>${x.note ? `<p class="soft sm">${esc(x.note)}</p>` : ''}</div>`).join('')
         : '<div class="card empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><strong>No patterns flagged</strong><p class="soft sm" style="margin-top:4px">Pressure and motion stayed within the screening ranges.</p></div>';
-    } catch (e) { if (id === run && mine === insRun) { pillOf('Not loaded'); fail(e, 'insights'); } }
+    } catch (e) { if (id === run && mine === insRun) { pillOf('Not loaded'); fail([e.message], 'insights'); } }
   }
   $('#ask').onclick = async () => {
     if (!result) return; const id = run, mine = insRun, b = $('#ask'); b.disabled = true; b.textContent = 'Asking…';
     let html;
     try {
-      const a = await src().advice(windowName(), result.m, result.f), risk = { low: 'Low', watch: 'Watch', attention: 'Attention' }[a.risk_level];
+      const a = await getAdvice(result.m, result.f), risk = { low: 'Low', watch: 'Watch', attention: 'Attention' }[a.risk_level];
       const recs = (Array.isArray(a.recommendations) ? a.recommendations : []).slice(0, 5).map(r => typeof r === 'string' ? { title: r } : r || {});
-      html = `<div class="card deep"><div class="row"><h2>${a.sample ? 'Sample advice' : 'What the AI noticed'}</h2><span class="pill ${{ low: 'good', watch: 'watch', attention: 'attention' }[a.risk_level] || ''}">${risk ? `Level: ${risk}` : 'Not rated'}</span></div><p style="margin-top:10px">${esc(a.summary)}</p>${recs.map((r, i) => `<div class="tip"><b>${i + 1}</b><div><strong>${esc(r.title)}</strong><p class="soft sm">${esc(r.detail)}</p></div></div>`).join('')}${a.see_professional ? `<p class="pro">${esc(a.see_professional)}</p>` : ''}${a.sample ? '' : '<p class="soft sm" style="margin-top:14px">AI can be wrong. This is not medical advice.</p>'}</div>`;
+      html = `<div class="card deep"><div class="row"><h2>${a.builtIn ? 'Tips for you' : 'What the AI noticed'}</h2><span class="pill ${{ low: 'good', watch: 'watch', attention: 'attention' }[a.risk_level] || ''}">${risk ? `Level: ${risk}` : 'Not rated'}</span></div><p style="margin-top:10px">${esc(a.summary)}</p>${recs.map((r, i) => `<div class="tip"><b>${i + 1}</b><div><strong>${esc(r.title)}</strong><p class="soft sm">${esc(r.detail)}</p></div></div>`).join('')}${a.see_professional ? `<p class="pro">${esc(a.see_professional)}</p>` : ''}<p class="soft sm" style="margin-top:14px">${a.note ? esc(a.note) + ' ' : ''}${a.builtIn ? '' : 'AI can be wrong. '}This is not medical advice.</p></div>`;
     } catch (e) { html = `<p class="alert">${esc(e.message)}</p>`; }
     if (id !== run || mine !== insRun) return;
     $('#advice').innerHTML = html; b.disabled = false; b.textContent = 'Ask again';
@@ -248,14 +282,14 @@
   /* ---------- controls and routing ---------- */
   function press(group, v) { $$(`${group} button`).forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v)); }
   const load = { home: loadHome, live: async () => minuteCharts(), history: loadHistory, insights: loadInsights };
-  function stop() { run++; clearInterval(timer); clearTimeout(poller); }
+  function stop() { run++; clearInterval(timer); clearTimeout(poller); saveMinutes(); }
   function start() {
-    stop(); recent = []; queue = []; lastId = null; lastSeen = 0; for (const k in errors) delete errors[k]; fail(null, '');
-    press('#walk', stiff ? 'stiff' : 'normal'); $('#walk').hidden = !demo; $('#setup').textContent = demo ? 'Connect device' : 'Device settings';
-    if (demo) { const t = Math.floor(Date.now() / 200) * 200; recent = Gait.demoRange(t - 60000, t, stiff); }
+    stop(); all = []; lastRow = 0; boot = null; device = null; fails = 0; connected = false; for (const k in errors) delete errors[k]; fail(null, 'link');
+    press('#walk', stiff ? 'stiff' : 'normal'); $('#walk').hidden = !demo; $('#setup').textContent = demo ? 'Connect ESP32' : 'Settings';
+    if (demo) { const t = Math.floor(Date.now() / 20) * 20; all = Gait.demoRange(t - MIN, t, stiff); demoStart = t - MIN; }
     $('#initial').textContent = (cfg.name || 'G')[0].toUpperCase(); $('#hello').textContent = cfg.name ? `Hi, ${cfg.name}!` : 'Hello!';
-    show(recent.at(-1) || null); setStatus();
-    timer = setInterval(step, 200); if (!demo) poll(run);
+    show(all.at(-1) || null); setStatus();
+    if (demo) timer = setInterval(demoStep, 100); else poll(run);
     load[tab](run);
   }
   let open = false;
@@ -279,16 +313,17 @@
   pick('#window', v => { win = v; loadInsights(run); });
 
   const dlg = $('#dlg'), cErr = m => { $('#cErr').hidden = !m; $('#cErr').textContent = m || ''; };
-  $('#setup').onclick = () => { $('#cName').value = cfg.name; $('#cUrl').value = cfg.url; $('#cKey').value = cfg.key; $('#cDev').value = cfg.device; cErr(''); $('#useDemo').hidden = demo; dlg.showModal(); };
+  $('#setup').onclick = () => { $('#cName').value = cfg.name; $('#cDev').value = cfg.onDevice ? location.origin : cfg.device; $('#cDev').disabled = cfg.onDevice; cErr(''); $('#useDemo').hidden = demo; dlg.showModal(); };
   $('#cancel').onclick = () => dlg.close();
   $('#useDemo').onclick = () => { demo = true; store.set('demo', true); dlg.close(); start(); };
-  /** True for sb_secret_ keys and for old-style keys whose role is service_role. */
-  function isSecret(k) { if (/^sb_secret_/.test(k)) return true; try { return JSON.parse(atob(k.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).role === 'service_role'; } catch { return false; } }
   $('#cfg').onsubmit = e => {
-    e.preventDefault(); const key = $('#cKey').value.trim(), url = $('#cUrl').value.trim();
-    if (isSecret(key)) { $('#cKey').value = ''; return cErr('That is a secret key. Use the publishable key, which starts with sb_publishable_.'); }
-    if (!/^https:\/\//.test(url)) return cErr('The project URL must start with https://');
-    cfg = { name: $('#cName').value.trim(), url, key, device: $('#cDev').value.trim() }; demo = false; store.set('config', cfg); store.set('demo', false); dlg.close(); start();
+    e.preventDefault();
+    let address = $('#cDev').value.trim(); if (address && !/^https?:\/\//.test(address)) address = 'http://' + address;
+    // Browsers do not let a secure (https) page talk to a plain http device.
+    if (!cfg.onDevice && location.protocol === 'https:') return cErr('This copy of the page cannot reach the ESP32. Join the Wi-Fi network “genu lead ai”, then open http://192.168.4.1 instead.');
+    saveMinutes(); cfg.name = $('#cName').value.trim(); store.set('name', cfg.name);
+    if (!cfg.onDevice) { cfg.device = address; store.set('device', address); }
+    demo = false; store.set('demo', false); dlg.close(); start();
   };
   route();
 })();
