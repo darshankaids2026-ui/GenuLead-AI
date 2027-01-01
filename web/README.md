@@ -38,11 +38,14 @@ One-time setup: repository Settings, Pages, Source: GitHub Actions. It opens wit
 ## Gemma AI
 
 Insights can ask Google's online Gemma (`gemma-4-26b-a4b-it`, set in `config.js`). It gets the page's totals, the
-patterns found, and the last 8 seconds of raw walking readings from all five sensors. Your name is not sent.
+patterns found, a line for every step (timing, peaks, knee bend, impact), the average step, and raw readings from the
+start, middle and end of the walk. Your name is not sent. With live data it needs at least 2 minutes of readings:
+press Start walking on the Insights page and walk until the timer ends.
 
-1. Internet: put a 2.4 GHz hotspot's name and password in `INTERNET_WIFI_NAME` / `INTERNET_WIFI_PASSWORD` in the
-   sketch. The ESP32 joins it and shares it with the dashboard. Do not commit your own password.
-   If the hotspot is the phone you view the dashboard on, open the second address the Serial Monitor prints.
+1. Internet: open the dashboard at http://192.168.4.1, go to Insights, press "Internet for Gemma" and choose a 2.4 GHz
+   Wi-Fi or hotspot without a login page. The ESP32 remembers it, joins it and shares it with the dashboard. Devices on
+   that same Wi-Fi can also open the second address shown there (the Gemma key has to be added again at that address).
+   Or record the walk, switch the computer to any Wi-Fi with internet without closing the page, then ask Gemma.
 2. Key: make one at https://aistudio.google.com/apikey and add it on the Insights page. It stays in that browser.
 
 Without a key or internet the page shows built-in tips and says so. The level shown never drops below what the fixed
@@ -59,7 +62,8 @@ improve Google's products and read by reviewers, so do not send other people's d
 ## Known limits
 
 - Tested with the sketch running on a PC with made-up sensor signals, and compiled for the ESP32.
-  Not yet run on the real device, and not yet tried with a real Gemma key.
+  The first version ran on the real device. The 2 minute walk, the Wi-Fi choice and the second pair of sensor pins have
+  not been tried on it yet, and no reply from the real Gemma has been checked.
 - The online copy can read the ESP32 only in browsers that ask for local network access (Chrome does), on a device
   that is on the ESP32's Wi-Fi or hotspot. Elsewhere use `http://192.168.4.1`. It never shows live data to people far away.
 - Anyone who knows the Wi-Fi password can see the readings. Change `WIFI_PASSWORD` for real use.

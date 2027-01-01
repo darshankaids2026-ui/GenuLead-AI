@@ -12,9 +12,9 @@
     3. Open  http://192.168.4.1  in the browser.
 
   ---------------- GEMMA AI (optional, needs internet) ----------------
-    Put a hotspot's name and password in INTERNET_WIFI_NAME below (2.4 GHz).
-    The ESP32 joins it and shares its internet with the dashboard.
-    Then open Insights in the dashboard and add your Google AI key there.
+    Open Insights in the dashboard, press "Internet for Gemma" and pick your
+    home Wi-Fi or phone hotspot (2.4 GHz). The ESP32 remembers it and shares
+    its internet with the dashboard. Add your Google AI key there too.
 
   ---------------- FSR WIRING (same for all three) ----------------
     3.3V ---- [ FSR ] ----+---- GPIO pin
@@ -31,22 +31,28 @@
     Without the multiplexer:
       both MPUs SDA -> GPIO 21, SCL -> GPIO 22
       Thigh AD0 -> GND,  Shank AD0 -> 3.3V
+      If both have AD0 on GND, they share one address and cannot be told apart.
+      Then either join the shank's AD0 to 3.3V, or move only the shank's
+      SDA -> GPIO 18 and SCL -> GPIO 19. The sketch finds it either way.
 
   ---------------- MOUNTING ----------------
-    Fix both MPUs on the front of the leg, facing the same way,
-    X arrow pointing along the leg, Y arrow pointing sideways.
+    Fix both MPUs flat on the front of the leg, chip side facing forward.
+    They may be turned sideways or upside down: when you stand straight and
+    send z, the sketch works out which way each one is turned.
 
   ---------------- SERIAL MONITOR : 115200 baud ----------------
     t = set pressure to 0      (lift the foot first)
     z = set knee angle to 0    (stand straight first)
+    s = swap thigh and shank   (if they are the wrong way round)
     r = restart the step count
     c = switch between the table and CSV lines (for Excel)
     w = try to join the internet hotspot again
-    The dashboard has buttons for t, z and r.
+    The dashboard has buttons for t, z, s and r.
 */
 
 #include <Wire.h>
 #include <WiFi.h>
+#include <Preferences.h>                // remembers settings when the power is off
 #include <esp_http_server.h>
 #include "web_files.h"                  // the dashboard pages, made by web/tools/build_esp32.py
 
@@ -54,7 +60,7 @@
 const char *WIFI_NAME     = "genu lead ai";
 const char *WIFI_PASSWORD = "genulead"; // 8 characters is the shortest Wi-Fi allows
 
-// Internet for Gemma AI: a phone hotspot or home Wi-Fi. Leave empty for no internet.
+// Internet for Gemma AI. Easier: leave these empty and choose the Wi-Fi in the dashboard.
 // Do not share or upload this file to GitHub with your own password in it.
 const char *INTERNET_WIFI_NAME     = "";
 const char *INTERNET_WIFI_PASSWORD = "";
@@ -69,6 +75,8 @@ const int   FOOT_UP_VALUE    = 800;     // below this, that part is off the grou
 
 const int SDA_PIN = 21;
 const int SCL_PIN = 22;
+const int SDA2_PIN = 18;                // second pair of pins, only for a shank MPU that
+const int SCL2_PIN = 19;                // has the same address as the thigh MPU
 const int THIGH_CHANNEL = 0;            // multiplexer channels
 const int SHANK_CHANNEL = 1;
 
@@ -100,6 +108,9 @@ struct Mpu {
   float biasX, biasY, biasZ;   // gyro error when still
   float angle;                 // forward/backward tilt, degrees
   float zeroAngle;             // tilt when standing straight
+  TwoWire *bus;                // the pair of pins it is on
+  uint8_t turn;                // how it is turned on the leg, in quarter turns
+  int   misses;                // failed readings in a row
 };
 
 enum Phase { SWING, HEEL_STRIKE, FOOT_FLAT, HEEL_OFF, TOE_OFF };
@@ -113,6 +124,9 @@ Mpu shank  = {"Shank", 0x69, SHANK_CHANNEL};
 const uint8_t MUX_ADDRESS = 0x70;
 const float   REST_LIMIT_MV = 1000;  // an untouched FSR above this has a wiring problem
 bool muxFound = false;
+bool swapped  = false;               // true = thigh and shank have changed places
+uint8_t found = 0;                   // who answered: 1 = 0x68, 2 = 0x69, 4 and 8 = the same on pins 18/19
+Preferences memory;
 bool csvMode  = false;
 
 // Gait data
@@ -157,8 +171,14 @@ uint32_t sampleCount = 0;
 Status   status = {};
 uint32_t bootId = 0;
 portMUX_TYPE dataLock = portMUX_INITIALIZER_UNLOCKED;  // the web server runs on the other core
-volatile int internet = 0;           // 0 not set up, 1 joining, 2 joined, 3 could not join
-unsigned long joinStart = 0;
+volatile int internet = 0;           // 0 not set up, 1 joining, 2 joined, 3 not found, 4 wrong password, 5 failed
+volatile int joinProblem = 0;        // the reason the Wi-Fi driver gave
+unsigned long joinStart = 0, joinAgain = 0;
+char netName[33] = "", netPassword[65] = "";
+char newName[33] = "", newPassword[65] = "";  // typed in the dashboard, waiting for the loop
+volatile bool newNetwork = false;
+char networks[1400] = "[]";          // the Wi-Fi networks nearby, as JSON
+volatile bool scanning = false;
 volatile char webCommand = 0;        // t, z or r, sent from the dashboard
 unsigned long lastKeep = 0, rateStart = 0;
 int rateReads = 0;
@@ -227,9 +247,9 @@ void zeroFsr() {
 }
 
 // ===================== MPU6050 =====================
-bool devicePresent(uint8_t address) {
-  Wire.beginTransmission(address);
-  return Wire.endTransmission() == 0;
+bool devicePresent(uint8_t address, TwoWire &bus = Wire) {
+  bus.beginTransmission(address);
+  return bus.endTransmission() == 0;
 }
 
 void selectChannel(uint8_t channel) {
@@ -239,11 +259,11 @@ void selectChannel(uint8_t channel) {
   Wire.endTransmission();
 }
 
-bool writeRegister(uint8_t address, uint8_t reg, uint8_t value) {
-  Wire.beginTransmission(address);
-  Wire.write(reg);
-  Wire.write(value);
-  return Wire.endTransmission() == 0;
+bool writeRegister(Mpu &m, uint8_t reg, uint8_t value) {
+  m.bus->beginTransmission(m.address);
+  m.bus->write(reg);
+  m.bus->write(value);
+  return m.bus->endTransmission() == 0;
 }
 
 // Shows which multiplexer channels have an MPU6050 on them
@@ -256,6 +276,39 @@ void scanChannels() {
   }
 }
 
+// Looks for the two MPUs when there is no multiplexer.
+// First place: address 0x68 on pins 21/22. Second place: 0x69 there, or any address on pins 18/19.
+void findSensors() {
+  if (muxFound) return;
+  uint8_t now = 0;
+  if (devicePresent(0x68))        now |= 1;
+  if (devicePresent(0x69))        now |= 2;
+  if (devicePresent(0x68, Wire1)) now |= 4;
+  if (devicePresent(0x69, Wire1)) now |= 8;
+  found = now;
+
+  Mpu &first  = swapped ? shank : thigh;
+  Mpu &second = swapped ? thigh : shank;
+  first.bus = &Wire;
+  first.address = 0x68;
+  bool onSecondPins = !(now & 2) && (now & 12);
+  second.bus = onSecondPins ? &Wire1 : &Wire;
+  second.address = (onSecondPins && (now & 4)) ? 0x68 : 0x69;
+}
+
+// Long wires can fail at full speed, so a slower speed is tried if an MPU is missing.
+void chooseBusSpeed() {
+  findSensors();
+  if (muxFound || (found & 1 && found & 14)) return;
+  uint8_t fast = found;
+  Wire.setClock(50000);
+  Wire1.setClock(50000);
+  findSensors();
+  if (found != fast) { Serial.println("  Using the slower speed for long wires"); return; }
+  Wire.setClock(100000);
+  Wire1.setClock(100000);
+}
+
 float wrapAngle(float a) {               // keeps an angle within -180 to 180
   while (a > 180)  a -= 360;
   while (a < -180) a += 360;
@@ -266,17 +319,40 @@ float gravityAngle(Mpu &m) {             // tilt worked out from gravity
   return atan2(m.az, m.ax) * 180.0 / PI;
 }
 
+// Turns the values by quarter turns, so X always points up the leg and Y sideways
+void turnValues(Mpu &m, int quarters) {
+  for (int i = 0; i < quarters; i++) {
+    float a = m.ax, g = m.gx;
+    m.ax = m.ay;  m.ay = -a;
+    m.gx = m.gy;  m.gy = -g;
+  }
+}
+
+// Standing straight, gravity shows which way the MPU is turned on the leg
+void findTurn(Mpu &m) {
+  if (!m.ok) return;
+  int more = 0;
+  if      (m.ay > 0.8)  more = 1;
+  else if (m.ax < -0.8) more = 2;
+  else if (m.ay < -0.8) more = 3;
+  if (more == 0) return;
+  turnValues(m, more);
+  m.turn = (m.turn + more) % 4;
+  m.angle = gravityAngle(m);
+  Serial.printf("  %s MPU is turned %d degrees, corrected\n", m.name, m.turn * 90);
+}
+
 bool readMpu(Mpu &m) {
   selectChannel(m.channel);
-  Wire.beginTransmission(m.address);
-  Wire.write(0x3B);                                // first data register
-  if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom(m.address, (uint8_t)14) != 14) return false;
+  m.bus->beginTransmission(m.address);
+  m.bus->write(0x3B);                              // first data register
+  if (m.bus->endTransmission(false) != 0) return false;
+  if (m.bus->requestFrom(m.address, (uint8_t)14) != 14) return false;
 
   int16_t v[7];                                    // ax ay az temp gx gy gz
   for (int i = 0; i < 7; i++) {
-    uint8_t high = Wire.read();
-    uint8_t low  = Wire.read();
+    uint8_t high = m.bus->read();
+    uint8_t low  = m.bus->read();
     v[i] = (int16_t)((high << 8) | low);
   }
   // Gravity is always there, so three exact zeros mean the sensor is asleep
@@ -288,6 +364,7 @@ bool readMpu(Mpu &m) {
   m.gx = v[4] / 32.8 - m.biasX;                    // range +-1000 deg/s
   m.gy = v[5] / 32.8 - m.biasY;
   m.gz = v[6] / 32.8 - m.biasZ;
+  turnValues(m, m.turn);
   return true;
 }
 
@@ -295,13 +372,14 @@ bool startMpu(Mpu &m) {
   selectChannel(m.channel);
   if (muxFound) m.address = devicePresent(0x68) ? 0x68 : 0x69;
   m.ok = false;
-  if (!devicePresent(m.address)) return false;
+  m.misses = 0;
+  if (!devicePresent(m.address, *m.bus)) return false;
 
-  writeRegister(m.address, 0x6B, 0x01);            // wake up
+  writeRegister(m, 0x6B, 0x01);            // wake up
   delay(50);
-  writeRegister(m.address, 0x1A, 0x03);            // noise filter 44 Hz
-  writeRegister(m.address, 0x1B, 0x10);            // gyro range  +-1000 deg/s
-  writeRegister(m.address, 0x1C, 0x10);            // accel range +-8 g
+  writeRegister(m, 0x1A, 0x03);            // noise filter 44 Hz
+  writeRegister(m, 0x1B, 0x10);            // gyro range  +-1000 deg/s
+  writeRegister(m, 0x1C, 0x10);            // accel range +-8 g
   delay(50);
   m.ok = readMpu(m);
   if (m.ok) m.angle = gravityAngle(m);
@@ -311,6 +389,8 @@ bool startMpu(Mpu &m) {
 // A gyro shows a small value even when still. Measure it and remove it.
 void calibrateGyro(Mpu &m) {
   if (!m.ok) return;
+  uint8_t turn = m.turn;
+  m.turn = 0;                                      // the error belongs to the sensor's own axes
   m.biasX = m.biasY = m.biasZ = 0;
   float sx = 0, sy = 0, sz = 0;
   int good = 0;
@@ -321,10 +401,12 @@ void calibrateGyro(Mpu &m) {
     }
     delay(3);
   }
+  m.turn = turn;
   if (good == 0) { m.ok = false; return; }
   m.biasX = sx / good;
   m.biasY = sy / good;
   m.biasZ = sz / good;
+  readMpu(m);
   m.angle = gravityAngle(m);
 }
 
@@ -332,7 +414,11 @@ void calibrateGyro(Mpu &m) {
 // when the leg is not being shaken (total acceleration close to 1 g).
 void updateMpu(Mpu &m, float dt) {
   if (!m.ok) return;
-  if (!readMpu(m)) { m.ok = false; return; }
+  if (!readMpu(m)) {                               // one bad reading is not a lost sensor
+    if (++m.misses >= 10) m.ok = false;
+    return;
+  }
+  m.misses = 0;
   m.angle += m.gy * dt;
   float g = sqrt(m.ax * m.ax + m.ay * m.ay + m.az * m.az);
   if (g > 0.85 && g < 1.15) m.angle += 0.02 * wrapAngle(gravityAngle(m) - m.angle);
@@ -352,6 +438,8 @@ float kneeAngle() {
 }
 
 void zeroKnee() {
+  findTurn(thigh);
+  findTurn(shank);
   thigh.zeroAngle = thigh.angle;
   shank.zeroAngle = shank.angle;
 }
@@ -485,31 +573,88 @@ void printCsv() {
   Serial.printf(",%d,%d\n", (int)phase, stepCount);
 }
 
-// ===================== INTERNET HOTSPOT (only for Gemma AI) =====================
+// ===================== INTERNET (only for Gemma AI) =====================
 void joinInternet() {
-  if (!INTERNET_WIFI_NAME[0]) return;
-  Serial.printf("\nJoining \"%s\" for internet...\n", INTERNET_WIFI_NAME);
-  WiFi.begin(INTERNET_WIFI_NAME, INTERNET_WIFI_PASSWORD);
+  if (!netName[0]) { internet = 0; return; }
+  Serial.printf("\nJoining \"%s\" for internet...\n", netName);
+  joinProblem = 0;
   internet = 1;
-  joinStart = millis();
+  joinStart = joinAgain = millis();
+  WiFi.begin(netName, netPassword);
 }
 
-// Searching for a hotspot disturbs the ESP32's own Wi-Fi, so it stops after 20 seconds.
+void onWifiLost(arduino_event_id_t, arduino_event_info_t info) {
+  joinProblem = info.wifi_sta_disconnected.reason;
+}
+
+void lookForWifi() {
+  if (scanning || internet == 1) return;
+  scanning = WiFi.scanNetworks(true) == WIFI_SCAN_RUNNING;
+}
+
+void saveNetworks(int count) {
+  static char list[sizeof networks];
+  int at = snprintf(list, sizeof list, "[");
+  for (int i = 0; i < count && at < (int)sizeof list - 120; i++) {
+    String name = WiFi.SSID(i);
+    if (name.length() == 0 || name == WIFI_NAME) continue;
+    at += snprintf(list + at, sizeof list - at, "%s[\"", at > 1 ? "," : "");
+    for (unsigned int k = 0; k < name.length(); k++) {
+      char c = name[k];
+      if (c == '"' || c == '\\') list[at++] = '\\';
+      if ((uint8_t)c >= 32) list[at++] = c;
+    }
+    at += snprintf(list + at, sizeof list - at, "\",%d,%d]", (int)WiFi.RSSI(i),
+                   WiFi.encryptionType(i) != WIFI_AUTH_OPEN);
+  }
+  snprintf(list + at, sizeof list - at, "]");
+  WiFi.scanDelete();
+  portENTER_CRITICAL(&dataLock);
+  memcpy(networks, list, sizeof networks);
+  portEXIT_CRITICAL(&dataLock);
+  scanning = false;
+}
+
+// Searching for a network disturbs the ESP32's own Wi-Fi, so it stops after 25 seconds.
 void checkInternet(unsigned long now) {
-  if (internet == 0) return;
+  if (newNetwork) {                      // chosen in the dashboard
+    portENTER_CRITICAL(&dataLock);
+    strcpy(netName, newName);
+    strcpy(netPassword, newPassword);
+    newNetwork = false;
+    portEXIT_CRITICAL(&dataLock);
+    memory.putString("netName", netName);
+    memory.putString("netPassword", netPassword);
+    WiFi.AP.enableNAPT(false);
+    WiFi.STA.disconnect();
+    joinInternet();
+  }
+  if (scanning) {
+    int count = WiFi.scanComplete();
+    if (count != WIFI_SCAN_RUNNING) saveNetworks(count);
+  }
+  if (internet != 1 && internet != 2) return;
   bool joined = WiFi.status() == WL_CONNECTED;
-  if (internet != 2 && joined) {
+  if (internet == 1 && joined) {
     internet = 2;
     WiFi.AP.enableNAPT(true);            // pass the dashboard's internet traffic on
-    Serial.printf("\nInternet joined. On that same hotspot the dashboard is also at http://%s\n",
+    Serial.printf("\nInternet joined. On that same network the dashboard is also at http://%s\n",
                   WiFi.localIP().toString().c_str());
   } else if (internet == 2 && !joined) {
     WiFi.AP.enableNAPT(false);
     joinInternet();
-  } else if (internet == 1 && now - joinStart > 20000) {
+  } else if (internet == 1 && now - joinStart > 25000) {
+    int why = joinProblem;
     WiFi.STA.disconnect();
-    internet = 3;
-    Serial.println("\nCould not join the hotspot. Check its name and password, then send w.");
+    if (why == 201 || (why >= 210 && why <= 212))               internet = 3;
+    else if (why == 15 || why == 202 || why == 204 || why == 2) internet = 4;
+    else                                                        internet = 5;
+    Serial.printf("\nCould not join \"%s\": %s (reason %d)\n", netName,
+                  internet == 3 ? "not found, it must be on and 2.4 GHz" :
+                  internet == 4 ? "check the password" : "try again", why);
+  } else if (internet == 1 && now - joinAgain > 7000) {
+    joinAgain = now;                     // the first try often fails, so try again
+    WiFi.begin(netName, netPassword);
   }
 }
 
@@ -522,6 +667,8 @@ void runCommand(char c) {
   }
   if (c == 'z') {
     zeroKnee();
+    memory.putUChar("turnThigh", thigh.turn);
+    memory.putUChar("turnShank", shank.turn);
     Serial.println("\nKnee angle set to 0");
   }
   if (c == 'r') {
@@ -534,7 +681,25 @@ void runCommand(char c) {
     Serial.println();
     if (csvMode) printCsvHeader();
   }
+  if (c == 's') {
+    swapped = !swapped;
+    memory.putBool("swapped", swapped);
+    std::swap(thigh.turn, shank.turn);
+    if (muxFound) std::swap(thigh.channel, shank.channel);
+    Serial.println("\nThigh and shank have changed places");
+    findSensors();
+    startMpu(thigh);
+    startMpu(shank);
+    Serial.println("Keep the leg still...");
+    calibrateGyro(thigh);
+    calibrateGyro(shank);
+    zeroKnee();
+    memory.putUChar("turnThigh", thigh.turn);
+    memory.putUChar("turnShank", shank.turn);
+    lastRead = millis();
+  }
   if (c == 'w') joinInternet();
+  if (c == 'n') lookForWifi();
 }
 
 void checkCommands() {
@@ -606,9 +771,9 @@ esp_err_t sendData(httpd_req_t *req) {
 
   snprintf(line, sizeof line,
            "{\"boot\":%lu,\"last\":%lu,\"ms\":%lu,\"max\":%d,\"reads\":%.0f,\"steps\":%d,"
-           "\"rest\":[%.0f,%.0f,%.0f],\"restLimit\":%.0f,\"full\":[%d,%d,%d],\"mux\":%d,\"net\":%d,",
+           "\"rest\":[%.0f,%.0f,%.0f],\"restLimit\":%.0f,\"full\":[%d,%d,%d],\"mux\":%d,\"found\":%d,\"net\":%d,",
            (unsigned long)bootId, (unsigned long)last, millis(), FSR_MAX_VALUE, st.readsPerSecond, st.steps,
-           st.restMv[0], st.restMv[1], st.restMv[2], REST_LIMIT_MV, st.full[0], st.full[1], st.full[2], muxFound, internet);
+           st.restMv[0], st.restMv[1], st.restMv[2], REST_LIMIT_MV, st.full[0], st.full[1], st.full[2], muxFound, found, internet);
   if (httpd_resp_sendstr_chunk(req, line) != ESP_OK) return ESP_FAIL;
 
   if (st.stepMs > 0) {
@@ -643,15 +808,66 @@ esp_err_t sendData(httpd_req_t *req) {
   return httpd_resp_sendstr_chunk(req, NULL);
 }
 
+// Only the ESP32's own page may see or change the internet Wi-Fi, not other web sites
+bool ownPage(httpd_req_t *req) {
+  char origin[80] = "", host[64] = "";
+  if (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof origin) != ESP_OK) return true;
+  httpd_req_get_hdr_value_str(req, "Host", host, sizeof host);
+  return strncmp(origin, "http://", 7) == 0 && strcmp(origin + 7, host) == 0;
+}
+
+// GET /wifi : the chosen network and the ones nearby. The password is never sent back.
+esp_err_t sendWifi(httpd_req_t *req) {
+  static char list[sizeof networks];
+  char name[33], line[170];
+  portENTER_CRITICAL(&dataLock);
+  memcpy(list, networks, sizeof list);
+  memcpy(name, netName, sizeof name);
+  portEXIT_CRITICAL(&dataLock);
+  for (char *c = name; *c; c++) if (*c == '"' || *c == '\\') *c = '?';
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  snprintf(line, sizeof line, "{\"net\":%d,\"name\":\"%s\",\"ip\":\"%s\",\"scanning\":%d,\"networks\":",
+           internet, name, internet == 2 ? WiFi.localIP().toString().c_str() : "", scanning);
+  httpd_resp_sendstr_chunk(req, line);
+  httpd_resp_sendstr_chunk(req, list);
+  httpd_resp_sendstr_chunk(req, "}");
+  return httpd_resp_sendstr_chunk(req, NULL);
+}
+
+// POST /wifi : first line = network name, second line = password. An empty name forgets it.
+esp_err_t takeWifi(httpd_req_t *req) {
+  char body[110] = "";
+  int length = req->content_len, got = 0;
+  while (length < (int)sizeof body && got < length) {
+    int n = httpd_req_recv(req, body + got, length - got);
+    if (n <= 0) return ESP_FAIL;
+    got += n;
+  }
+  char *password = strchr(body, '\n');
+  if (password) *password++ = 0;
+  size_t size = password ? strlen(password) : 0;
+  if (!ownPage(req) || !password || newNetwork || strlen(body) > 32 || size > 63 || (size > 0 && size < 8)) {
+    httpd_resp_set_status(req, "400 Bad Request");
+    return httpd_resp_sendstr(req, "Check the name and the password");
+  }
+  portENTER_CRITICAL(&dataLock);
+  strcpy(newName, body);
+  strcpy(newPassword, password);
+  newNetwork = true;                                 // the sensor loop joins it
+  portEXIT_CRITICAL(&dataLock);
+  return httpd_resp_sendstr(req, "ok");
+}
+
 // POST /command?do=t : the dashboard buttons
 esp_err_t takeCommand(httpd_req_t *req) {
   char query[24] = "", value[4] = "";
   if (httpd_req_get_url_query_str(req, query, sizeof query) == ESP_OK)
     httpd_query_key_value(query, "do", value, sizeof value);
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-  if (value[0] != 't' && value[0] != 'z' && value[0] != 'r') {
+  if (!value[0] || !strchr("tzrsn", value[0])) {
     httpd_resp_set_status(req, "400 Bad Request");
-    return httpd_resp_sendstr(req, "Use t, z or r");
+    return httpd_resp_sendstr(req, "Use t, z, r, s or n");
   }
   webCommand = value[0];                             // the sensor loop runs it
   return httpd_resp_sendstr(req, "ok");
@@ -675,13 +891,11 @@ esp_err_t sendPage(httpd_req_t *req) {
 
 void startDashboard() {
   bootId = esp_random();
-  bool wantInternet = INTERNET_WIFI_NAME[0] != 0;
-  WiFi.mode(wantInternet ? WIFI_AP_STA : WIFI_AP);
-  if (wantInternet) {
-    WiFi.setAutoReconnect(false);                    // checkInternet() does this
-    IPAddress self(192, 168, 4, 1);
-    WiFi.softAPConfig(self, self, IPAddress(255, 255, 255, 0), IPAddress(192, 168, 4, 2), IPAddress(8, 8, 8, 8));
-  }
+  WiFi.mode(WIFI_AP_STA);                            // own network + joining another one
+  WiFi.setAutoReconnect(false);                      // checkInternet() does this
+  WiFi.onEvent(onWifiLost, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  IPAddress self(192, 168, 4, 1);
+  WiFi.softAPConfig(self, self, IPAddress(255, 255, 255, 0), IPAddress(192, 168, 4, 2), IPAddress(8, 8, 8, 8));
   if (!WiFi.softAP(WIFI_NAME, WIFI_PASSWORD)) {
     Serial.println("Wi-Fi could not start. The password must have at least 8 characters.");
     return;
@@ -696,12 +910,16 @@ void startDashboard() {
     Serial.println("The web server could not start.");
     return;
   }
-  httpd_uri_t data = {}, command = {}, page = {};
+  httpd_uri_t data = {}, command = {}, wifi = {}, join = {}, page = {};
   data.uri    = "/data";     data.method    = HTTP_GET;   data.handler    = sendData;
   command.uri = "/command";  command.method = HTTP_POST;  command.handler = takeCommand;
+  wifi.uri    = "/wifi";     wifi.method    = HTTP_GET;   wifi.handler    = sendWifi;
+  join.uri    = "/wifi";     join.method    = HTTP_POST;  join.handler    = takeWifi;
   page.uri    = "/*";        page.method    = HTTP_GET;   page.handler    = sendPage;
   httpd_register_uri_handler(server, &data);
   httpd_register_uri_handler(server, &command);
+  httpd_register_uri_handler(server, &wifi);
+  httpd_register_uri_handler(server, &join);
   httpd_register_uri_handler(server, &page);
   Serial.printf("Dashboard: join Wi-Fi \"%s\" (password %s), then open http://%s\n",
                 WIFI_NAME, WIFI_PASSWORD, WiFi.softAPIP().toString().c_str());
@@ -720,13 +938,29 @@ void setup() {
   Wire.begin(SDA_PIN, SCL_PIN);
   Wire.setClock(100000);
   Wire.setTimeOut(20);
+  Wire1.begin(SDA2_PIN, SCL2_PIN);
+  Wire1.setClock(100000);
+  Wire1.setTimeOut(20);
+
+  memory.begin("genulead", false);
+  swapped    = memory.getBool("swapped", false);
+  thigh.turn = memory.getUChar("turnThigh", 0) % 4;
+  shank.turn = memory.getUChar("turnShank", 0) % 4;
+  thigh.bus  = shank.bus = &Wire;
+  strlcpy(netName, memory.getString("netName", INTERNET_WIFI_NAME).c_str(), sizeof netName);
+  strlcpy(netPassword, memory.getString("netPassword", INTERNET_WIFI_PASSWORD).c_str(), sizeof netPassword);
 
   muxFound = devicePresent(MUX_ADDRESS);
   if (muxFound) {
     Serial.println("TCA9548A multiplexer found");
     scanChannels();
+    if (swapped) std::swap(thigh.channel, shank.channel);
   } else {
-    Serial.println("No multiplexer, using addresses 0x68 and 0x69");
+    Serial.println("No multiplexer, looking for the two MPUs");
+    chooseBusSpeed();
+    Serial.printf("  Pins 21/22:  0x68 %s   0x69 %s\n", found & 1 ? "FOUND" : "-", found & 2 ? "FOUND" : "-");
+    Serial.printf("  Pins 18/19:  0x68 %s   0x69 %s\n", found & 4 ? "FOUND" : "-", found & 8 ? "FOUND" : "-");
+    if (found == 1) Serial.println("  Only one answers. If both MPUs have AD0 on GND, join the shank's AD0 to 3.3V");
   }
   Serial.printf("  Thigh MPU6050: %s\n", startMpu(thigh) ? "OK" : "NOT FOUND");
   Serial.printf("  Shank MPU6050: %s\n", startMpu(shank) ? "OK" : "NOT FOUND");
@@ -774,6 +1008,7 @@ void loop() {
   // If an MPU wire came loose, try that MPU again every 3 seconds
   if (now - lastRetry >= 3000) {
     lastRetry = now;
+    if (!thigh.ok || !shank.ok) findSensors();
     if (!thigh.ok && startMpu(thigh)) Serial.println("\nThigh MPU is back. Stand straight and send z.");
     if (!shank.ok && startMpu(shank)) Serial.println("\nShank MPU is back. Stand straight and send z.");
   }

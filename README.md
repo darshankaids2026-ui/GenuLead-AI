@@ -23,7 +23,8 @@ Two motion sensors and three pressure sensors on one leg feed an ESP32, which sh
 
 **With the ESP32**
 1. Wire the sensors as in [the wiring picture](docs/wiring/current-wiring.png). Without a multiplexer, the thigh MPU6050's AD0 pin goes
-   to GND and the shin's AD0 goes to 3.3V, which the picture does not show.
+   to GND and the shin's AD0 goes to 3.3V, which the picture does not show. If the shin's AD0 cannot be changed, move only
+   its SDA to GPIO 18 and its SCL to GPIO 19. The sketch finds it either way.
 2. Open [`firmware/genu_lead_wifi/genu_lead_wifi.ino`](firmware/genu_lead_wifi) in Arduino IDE. Keep `web_files.h` beside it. No libraries to install.
 3. Choose the board "ESP32 Dev Module" and upload.
 4. Join the Wi-Fi network named in the sketch and open `http://192.168.4.1`.
