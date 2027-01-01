@@ -60,8 +60,12 @@
     try { return await Gemma.ask(aiKey(), cfg.ai?.model, { rows, metrics: m, flags: f, window: windowName() }, Gait); }
     catch (e) { return { ...tips(f), note: `${e.message}${e.offline && !demo ? netHelp() : ''} These are the built-in tips instead.` }; }
   }
+  const NET = [
+    'The ESP32 has no internet yet. Press “Internet for Gemma” and choose a Wi-Fi.', 'The ESP32 is still joining the Wi-Fi.', 'The ESP32 has joined the Wi-Fi, so check that the Wi-Fi itself has internet.',
+    'The ESP32 cannot find that Wi-Fi. It must be switched on, close by and 2.4 GHz.', 'That Wi-Fi did not accept the password.', 'The ESP32 could not join that Wi-Fi. Try again, or choose another one.',
+  ];
   function netHelp() {
-    return { 0: ' Put a hotspot name and password in the sketch under INTERNET_WIFI_NAME.', 1: ' The ESP32 is still joining the hotspot.', 2: ' The ESP32 is on the hotspot, so check that the hotspot has data.', 3: ' The ESP32 could not join the hotspot. Check its name and password in the sketch, then restart the ESP32.' }[device?.net] || '';
+    return ` ${NET[device?.net ?? 0]} You can also switch this device to any Wi-Fi with internet now and ask again. Your walk stays on this page while it is open.`;
   }
   const src = () => demo ? demoSource : deviceSource;
 
@@ -159,25 +163,32 @@
       if (fresh) { boot = d.boot; clockStart = Date.now() - d.ms; lastRow = 0; if (all.length) all = []; }   // first contact, or the ESP32 restarted
       device = d; fails = 0;
       const rows = d.rows.filter(x => x[0] > lastRow).map(x => Gait.fromDevice(x, clockStart));
+      if (fresh && rec) { rec = null; recNote = 'The ESP32 restarted, so the recording stopped. Start it again.'; }
+      if (rec) rec.push(...rows);
       rows.forEach((x, i) => { all.push(x); remember(x, i === rows.length - 1 ? d.steps - before : 0); });
       if (rows.length) lastRow = rows.at(-1).n;
       if (all.length > 46500) all.splice(0, 1500);
       if (Date.now() - savedAt > 15000) saveMinutes();
       if (!connected) { connected = true; fail(null, 'link'); if (tab !== 'live') load[tab](run); }
-      fail(problems(d, all.at(-1)), 'sensors'); refresh();
+      fail(problems(d, all.at(-1)), 'sensors'); refresh(); drawRecorder();
     } catch {
       if (id !== run) return;
       wait = 1000;
       if (++fails >= 2) { connected = false; fail(['The ESP32 is not answering. Check that it is switched on and that you are on the Wi-Fi network “genu lead ai”. Trying again…', ...(online ? ['If the browser asks to access devices on your local network, press Allow. If it never asks, open http://192.168.4.1 instead.'] : [])], 'link'); fail(null, 'sensors'); }
     }
-    setStatus();
+    setStatus(); if (!connected) drawRecorder();
     poller = setTimeout(() => poll(id), wait);
   }
   /** Wiring faults the sketch can detect, in words that say what to check. */
   function problems(d, r) {
     const out = [], name = ['Heel', 'Ball', 'Toe'];
-    if (r && r.thigh_ax === null) out.push('The thigh motion sensor is not responding. Check its wires.');
-    if (r && r.shank_ax === null) out.push(`The shin motion sensor is not responding. Check its wires.${d.mux ? '' : ' Without the multiplexer, its AD0 pin must go to 3.3V and the thigh sensor’s AD0 to GND.'}`);
+    const lost = r ? [['thigh', r.thigh_ax], ['shin', r.shank_ax]].filter(x => x[1] === null).map(x => x[0]) : [], here = [1, 2, 4, 8].filter(b => d.found & b).length;
+    if (lost.length === 2) out.push('No motion sensor is responding. Check the 3.3V, GND, SDA (GPIO 21) and SCL (GPIO 22) wires.');
+    else if (lost.length && !d.mux && here < 2) out.push(
+      `The ${lost[0]} motion sensor is not responding. Only one motion sensor answers. Tilt the shin board alone and watch the Live page to see which one it is.`,
+      'If both boards are powered, they probably share one address. Switch off, move only the shin board’s SDA wire to GPIO 18 and its SCL wire to GPIO 19, then switch on. Or keep the wires and join the shin board’s AD0 pin to 3.3V.',
+      'If the numbers move under the wrong name, press “Swap thigh and shin” on the Live page.');
+    else if (lost.length) out.push(`The ${lost[0]} motion sensor is not responding. Check its wires.`);
     d.rest.forEach((mv, i) => { if (mv > d.restLimit) out.push(`The ${name[i].toLowerCase()} pressure sensor read ${fmt(mv)} mV with no load, so its values are too high. Check its resistor to GND, lift the foot, then set pressure to 0.`); });
     return out.length ? out : null;
   }
@@ -198,7 +209,7 @@
     const say = m => { $('#cmdNote').textContent = m; };
     try {
       const r = await askDevice(`/command?do=${c}`, { method: 'POST' }); if (!r.ok) throw 0;
-      say({ t: 'Pressure set to 0. Put the foot down again.', z: 'Knee angle set to 0.', r: 'Step count restarted.' }[c]);
+      say({ t: 'Pressure set to 0. Put the foot down again.', z: 'Knee angle set to 0.', r: 'Step count restarted.', s: 'Thigh and shin swapped. Stand straight and still for 5 seconds.' }[c]);
     } catch { say('The ESP32 did not answer. Try again.'); }
   };
 
@@ -247,23 +258,39 @@
   }
 
   /* ---------- insights ---------- */
-  let win = '5', result = null, insRun = 0;
-  const windowName = () => `last ${win} minutes`;
+  let win = '5', result = null, insRun = 0, rec = null, walk = null, recNote = '';
+  const NEED = 6000;                           // 2 minutes at 50 readings a second
+  const windowName = () => win === 'walk' ? 'one recorded walk of 2 minutes' : `last ${win} minutes`;
+  const enough = rows => demo || rows.length >= NEED;
+
+  /** The 2 minute walk. Time is counted by readings received, so a dropped connection only makes it longer. */
+  function drawRecorder() {
+    if (rec && rec.length >= NEED) { walk = rec; rec = null; win = 'walk'; recNote = 'Recorded. Ask Gemma below, or record again.'; navigator.vibrate?.(400); if (tab === 'insights') loadInsights(run); }
+    const done = rec ? rec.length : 0, left = Math.ceil((NEED - done) / 50);
+    $('#recorder').hidden = demo; $('#walkTab').hidden = !walk;
+    $('#recTime').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    $('#recBar').style.width = `${done / NEED * 100}%`;
+    $('#recGo').textContent = rec ? 'Stop' : walk ? 'Record again' : 'Start walking'; $('#recGo').disabled = !rec && !connected;
+    $('#recNote').textContent = rec ? connected ? 'Recording. Walk at your normal pace, and keep this page open with the screen on.' : 'Connection lost. The recording continues when the ESP32 answers again.'
+      : recNote || 'Stay within about 10 metres of this device, with the screen on.';
+  }
+  $('#recGo').onclick = () => { rec = rec ? null : []; recNote = rec ? '' : 'Stopped before 2 minutes, so nothing was kept.'; drawRecorder(); };
   function pillOf(t, c = '') { $('#overall').textContent = t; $('#overall').className = `pill ${c}`; }
   async function loadInsights(id) {
-    const mine = ++insRun; press('#window', win); result = null; $('#ask').disabled = true; $('#ask').textContent = aiKey() ? 'Ask Gemma' : 'Get tips'; $('#advice').innerHTML = ''; pillOf('Reading…'); $('#count').textContent = ''; $('#sumNote').textContent = ''; $('#stats').innerHTML = ''; $('#flags').innerHTML = ''; $('#kneeSkip').hidden = true;
-    $('#askNote').textContent = aiKey() ? `Sends this page’s numbers and 8 seconds of raw ${demo ? 'demo ' : ''}readings to Google. Your name is not sent.` : 'Built-in tips for now. Add a key to let Gemma AI read your sensor data.'; $('#aiSet').textContent = aiKey() ? 'Gemma settings' : 'Add Gemma key';
+    const mine = ++insRun; drawRecorder(); press('#window', win); result = null; $('#ask').disabled = true; $('#ask').textContent = aiKey() ? 'Ask Gemma' : 'Get tips'; $('#advice').innerHTML = ''; pillOf('Reading…'); $('#count').textContent = ''; $('#sumNote').textContent = ''; $('#stats').innerHTML = ''; $('#flags').innerHTML = ''; $('#kneeSkip').hidden = true;
+    $('#askNote').textContent = aiKey() ? `Sends this page’s numbers, every step and short stretches of raw ${demo ? 'demo ' : ''}readings to Google. Your name is not sent.` : 'Built-in tips for now. Add a key to let Gemma AI read your sensor data.'; $('#aiSet').textContent = aiKey() ? 'Gemma settings' : 'Add Gemma key'; $('#netSet').hidden = demo || !cfg.onDevice;
     try {
-      const rows = await src().rows(+win); if (id !== run || mine !== insRun) return;
+      const rows = win === 'walk' ? walk : await src().rows(+win); if (id !== run || mine !== insRun) return;
       const m = Gait.computeMetrics(rows), f = Gait.computeFlags(m), o = Gait.overall(m, f); fail(null, 'insights');
       if (o === 'none') {
-        pillOf('Not enough data');
-        $('#sumNote').textContent = m.samples ? 'Walk for a few minutes with this page open, then press 5 min again.' : 'No readings yet. Connect the ESP32 and walk for a few minutes.';
+        pillOf('Not enough data'); if (aiKey()) $('#askNote').textContent = 'Gemma needs at least 2 minutes of readings. Record a walk first.';
+        $('#sumNote').textContent = m.samples ? 'Record a 2 minute walk to see results here.' : 'No readings yet. Connect the ESP32, then record a 2 minute walk.';
         return;
       }
-      result = { rows, m, f }; $('#ask').disabled = false;
+      result = { rows, m, f }; $('#ask').disabled = !!aiKey() && !enough(rows);
+      if ($('#ask').disabled) $('#askNote').textContent = 'Gemma needs at least 2 minutes of readings for a reliable answer. Record a walk first.';
       pillOf({ good: 'Looking steady', watch: 'Worth watching', attention: 'Needs attention' }[o], o); $('#count').textContent = f.length;
-      $('#sumNote').textContent = `${fmt(m.samples)} readings, ${fmt(m.walkingMin, 1)} min of walking`;
+      $('#sumNote').textContent = `${fmt(m.samples)} readings, ${fmt(m.walkingMin, 1)} min of walking${!demo && enough(rows) && m.walkingMin < 1 ? '. Little walking was detected, so these results are less reliable. Check the heel sensor.' : ''}`;
       $('#kneeSkip').hidden = m.kneeKnown;
       $('#stats').innerHTML = [['Steps, estimated', fmt(m.steps), ''], ['Cadence', fmt(m.cadence), 'a min'], ['Knee range', fmt(m.kneeRom), num(m.kneeRom) ? '°' : ''], ['Peak pressure', fmt(m.peak), ''], ['Hard impacts', fmt(m.hardImpacts), ''], ['Heel, ball, toe', m.heelShare === null ? '–' : [m.heelShare, m.ballShare, m.toeShare].map(v => Math.round(v * 100)).join(' / '), '%']].map(([k, v, u]) => `<div><div class="num">${v}<small>${u}</small></div><span class="soft sm">${k}</span></div>`).join('');
       $('#flags').innerHTML = f.length ? f.map(x => `<div class="card flag"><div class="row"><strong>${esc(x.title)}</strong><span class="pill ${x.severity}">${x.severity === 'watch' ? 'Watch' : 'Attention'}</span></div><p>${esc(x.message)}</p>${x.note ? `<p class="soft sm">${esc(x.note)}</p>` : ''}</div>`).join('')
@@ -287,7 +314,7 @@
   const load = { home: loadHome, live: async () => minuteCharts(), history: loadHistory, insights: loadInsights };
   function stop() { run++; clearInterval(timer); clearTimeout(poller); saveMinutes(); }
   function start() {
-    stop(); all = []; lastRow = 0; boot = null; device = null; fails = 0; connected = false; for (const k in errors) delete errors[k]; fail(null, 'link');
+    stop(); all = []; rec = walk = null; recNote = ''; if (win === 'walk') win = '5'; lastRow = 0; boot = null; device = null; fails = 0; connected = false; for (const k in errors) delete errors[k]; fail(null, 'link');
     press('#walk', stiff ? 'stiff' : 'normal'); $('#walk').hidden = !demo; $('#setup').textContent = demo ? 'Connect ESP32' : 'Settings';
     if (demo) { const t = Math.floor(Date.now() / 20) * 20; all = Gait.demoRange(t - MIN, t, stiff); demoStart = t - MIN; }
     $('#initial').textContent = (cfg.name || 'G')[0].toUpperCase(); $('#hello').textContent = cfg.name ? `Hi, ${cfg.name}!` : 'Hello!';
@@ -332,5 +359,30 @@
   const saveKey = k => { store.set('gemmaKey', k); aiDlg.close(); loadInsights(run); };
   $('#aRemove').onclick = () => saveKey('');
   $('#aiForm').onsubmit = e => { e.preventDefault(); saveKey($('#aKey').value.trim()); };
+
+  /* ---------- internet for Gemma: the ESP32 joins a Wi-Fi chosen here ---------- */
+  const netDlg = $('#netDlg'); let netTimer = 0, netShown = '';
+  const look = () => askDevice('/command?do=n', { method: 'POST' }).catch(() => {});
+  async function readWifi(first) {
+    clearTimeout(netTimer); if (!netDlg.open) return;
+    try {
+      const w = await (await askDevice('/wifi', { cache: 'no-store' })).json(), list = JSON.stringify(w.networks);
+      if (device) device.net = w.net;
+      $('#nNow').textContent = w.net === 2 ? `The ESP32 has joined “${w.name}”. Gemma can now be used. Devices on that Wi-Fi can also open this page at http://${w.ip}.` : w.net === 1 ? `Joining “${w.name}”…` : w.net ? `“${w.name}”: ${NET[w.net]}` : 'No Wi-Fi chosen yet.';
+      if (list !== netShown) { netShown = list; $('#nList').innerHTML = [...new Map(w.networks.map(x => [x[0], x])).values()].map(x => `<button class="pill deep" type="button" data-n="${esc(x[0])}">${esc(x[0])}</button>`).join(''); }
+      $('#nLook').textContent = w.scanning ? 'Searching…' : 'Search again';
+      if (first && w.net !== 1) look();
+    } catch { $('#nNow').textContent = 'Waiting for the ESP32. If this takes long, join the Wi-Fi “genu lead ai” again.'; }
+    netTimer = setTimeout(readWifi, 1200);
+  }
+  $('#netSet').onclick = () => { netShown = ''; $('#nList').innerHTML = ''; $('#nPass').value = ''; $('#nNow').textContent = 'Asking the ESP32…'; netDlg.showModal(); readWifi(true); };
+  $('#nList').onclick = e => { const b = e.target.closest('[data-n]'); if (b) { $('#nName').value = b.dataset.n; $('#nPass').focus(); } };
+  $('#nLook').onclick = look; $('#nClose').onclick = () => netDlg.close();
+  $('#netForm').onsubmit = async e => {
+    e.preventDefault(); clearTimeout(netTimer);
+    try { const r = await askDevice('/wifi', { method: 'POST', body: `${$('#nName').value.trim()}\n${$('#nPass').value}` }); $('#nNow').textContent = r.ok ? 'Joining…' : 'Check the name and the password. A password has at least 8 characters.'; if (!r.ok) return; $('#nPass').value = ''; }
+    catch { $('#nNow').textContent = 'The ESP32 did not answer. Try again.'; return; }
+    netTimer = setTimeout(readWifi, 1500);
+  };
   route();
 })();

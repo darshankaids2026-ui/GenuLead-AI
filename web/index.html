@@ -110,7 +110,7 @@
         <svg class="legfig" viewBox="0 0 120 200" role="img" aria-label="Leg position"><path d="M60 14V96" stroke="#1D1C1A" stroke-width="13" stroke-linecap="round"/><g id="shin"><path d="M60 96V172" stroke="#3B3833" stroke-width="13" stroke-linecap="round"/><path d="M60 174H88" stroke="#1D1C1A" stroke-width="10" stroke-linecap="round"/></g><circle cx="60" cy="96" r="7" fill="#1D1C1A" stroke="#FBF8F2" stroke-width="4"/></svg></div>
       <div class="card wide"><h2>Motion sensors</h2><p class="soft sm" id="imuNote" style="margin-top:6px"></p><table><thead><tr><th>Axis</th><th>Thigh</th><th>Shin</th></tr></thead><tbody id="imu"></tbody></table></div>
       <div class="card deep wide" id="now"><div class="row"><h2>Walking now</h2><span class="pill" id="phase_"></span></div><div class="stats four" id="stepStats"></div></div>
-      <div class="card wide" id="controls"><h2>Set up the sensors</h2><div class="cmds"><button class="btn" type="button" data-cmd="t">Set pressure to 0</button><button class="btn" type="button" data-cmd="z">Set knee to 0</button><button class="btn" type="button" data-cmd="r">Restart steps</button></div><p class="soft sm" id="cmdNote" role="status">Lift the foot before setting pressure to 0. Stand straight and still before setting the knee to 0.</p></div>
+      <div class="card wide" id="controls"><h2>Set up the sensors</h2><div class="cmds"><button class="btn" type="button" data-cmd="t">Set pressure to 0</button><button class="btn" type="button" data-cmd="z">Set knee to 0</button><button class="btn" type="button" data-cmd="r">Restart steps</button><button class="btn" type="button" data-cmd="s">Swap thigh and shin</button></div><p class="soft sm" id="cmdNote" role="status">Lift the foot before setting pressure to 0. Stand straight and still before setting the knee to 0.</p></div>
       <div class="card wide"><h2>Knee angle, last 60 seconds</h2><div class="chart" id="liveKnee" style="margin-top:12px"></div></div>
       <div class="card deep wide"><h2>Highest pressure, last 60 seconds</h2><div class="chart" id="livePress" style="margin-top:12px"></div></div>
     </div></section>
@@ -125,12 +125,13 @@
   <section class="view" id="v-insights">
     <div class="head"><h1>Insights</h1><p class="soft">Screening patterns from your sensors, plus tips.</p></div>
     <div class="two"><div>
-      <div class="seg" id="window" role="group" aria-label="Time window" style="margin-top:0"><button type="button" data-v="5">5 min</button><button type="button" data-v="15">15 min</button></div>
+      <div class="card" id="recorder" hidden><div class="row"><h2>Record a 2 minute walk</h2><span class="num" id="recTime"></span></div><div class="track" style="margin:14px 0"><b id="recBar"></b></div><button class="btn" id="recGo" type="button"></button><p class="soft sm" id="recNote" role="status" style="margin-top:12px"></p></div>
+      <div class="seg" id="window" role="group" aria-label="Time window"><button type="button" data-v="walk" id="walkTab" hidden>My walk</button><button type="button" data-v="5">5 min</button><button type="button" data-v="15">15 min</button></div>
       <div class="card deep"><div class="row"><h2>Summary</h2><span class="pill" id="overall" aria-live="polite"></span></div><p class="soft sm" id="sumNote" style="margin-top:6px"></p><div class="stats" id="stats"></div><p class="soft sm" id="kneeSkip" style="margin-top:14px" hidden>Knee checks were skipped. They need both motion sensors.</p></div>
       <div class="sec"><h2>Patterns</h2><strong id="count"></strong></div><div id="flags"></div>
     </div><div>
       <div class="sec" style="margin-top:12px"><h2>Advice</h2></div>
-      <button class="btn" id="ask" type="button">Get advice</button><p class="soft sm" id="askNote" style="text-align:center;margin:10px 0 0"></p><button class="link" id="aiSet" type="button" style="display:block;margin:0 auto 8px"></button><div id="advice" aria-live="polite"></div>
+      <button class="btn" id="ask" type="button">Get advice</button><p class="soft sm" id="askNote" style="text-align:center;margin:10px 0 0"></p><div class="row" style="justify-content:center;gap:22px;margin-bottom:8px"><button class="link" id="aiSet" type="button"></button><button class="link" id="netSet" type="button" hidden>Internet for Gemma</button></div><div id="advice" aria-live="polite"></div>
     </div></div></section>
   <p class="soft sm foothint">Screening aid, not a medical device. <a href="#top">Back to the project page</a></p>
 </main>
@@ -149,6 +150,15 @@
   <label for="aKey">Google AI key</label><input id="aKey" type="password" autocomplete="off" spellcheck="false" required>
   <p class="soft sm" style="margin-top:12px">The key stays in this browser. With a free key, Google may use what is sent to improve its products and people may review it, so do not use it for patients or anyone who has not agreed. Google’s terms ask for age 18 or over.</p>
   <button class="btn" type="submit">Save key</button><div class="row"><button class="link" type="button" id="aRemove">Remove key</button><button class="link" type="button" id="aCancel">Cancel</button></div>
+</form></dialog>
+<dialog id="netDlg" aria-labelledby="nT"><form id="netForm">
+  <h2 id="nT" style="font-size:28px">Internet for Gemma</h2>
+  <p style="margin-top:12px">Choose your home Wi-Fi or phone hotspot. The ESP32 joins it and shares its internet with this page.</p>
+  <p class="alert" id="nNow" role="status"></p><div id="nList" class="nets"></div>
+  <label for="nName">Wi-Fi name</label><input id="nName" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+  <label for="nPass">Password</label><input id="nPass" type="password" maxlength="63" autocomplete="off">
+  <p class="soft sm" style="margin-top:12px">It must be 2.4 GHz, without a login page. The password is saved only on the ESP32. This device may lose the ESP32’s Wi-Fi for a few seconds while it searches or joins.</p>
+  <button class="btn" type="submit">Join this Wi-Fi</button><div class="row"><button class="link" type="button" id="nLook">Search again</button><button class="link" type="button" id="nClose">Close</button></div>
 </form></dialog>
 </div>
 
