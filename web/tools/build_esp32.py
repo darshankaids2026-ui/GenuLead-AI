@@ -2,18 +2,15 @@
 """Packs the web page into firmware/genu_lead_wifi/web_files.h, so the ESP32 can serve it.
 
 Run after any change in web/:   python3 web/tools/build_esp32.py
-Needs Pillow (pip install pillow) to shrink the photos.
 """
-import gzip, io, pathlib
-from PIL import Image
+import gzip, pathlib
 
 WEB = pathlib.Path(__file__).resolve().parent.parent
 OUT = WEB.parent / 'firmware/genu_lead_wifi/web_files.h'
-TYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.jpg': 'image/jpeg'}
-PHOTO_HEIGHT = 620   # the ESP32 has little storage, so photos go in smaller and in grey
+TYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2'}
 
 files = ['index.html', 'style.css', 'config.js', 'gait.js', 'ai.js', 'showcase.js', 'dashboard.js']
-files += sorted(f'fonts/{p.name}' for p in (WEB / 'fonts').glob('*.woff2')) + sorted(f'img/{p.name}' for p in (WEB / 'img').glob('*.jpg'))
+files += sorted(f'fonts/{p.name}' for p in (WEB / 'fonts').glob('*.woff2'))
 
 arrays, table, total = [], [], 0
 for i, name in enumerate(files):
@@ -24,8 +21,6 @@ for i, name in enumerate(files):
             assert a in text, a
             text = text.replace(a, b)
         data = text.encode()
-    if path.suffix == '.jpg':
-        im = Image.open(path).convert('L'); im.thumbnail((2000, PHOTO_HEIGHT)); b = io.BytesIO(); im.save(b, 'JPEG', quality=62, optimize=True); data = b.getvalue()
     if path.suffix in ('.html', '.css', '.js'):
         data, zipped = gzip.compress(data, 9, mtime=0), True
     total += len(data)

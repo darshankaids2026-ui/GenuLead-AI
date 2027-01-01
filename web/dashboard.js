@@ -144,11 +144,15 @@
   }
   let demoStart = Date.now();
 
+  /** An online (https) copy may only talk to the ESP32 if the browser asks the user first. Chrome does; give them time to answer. */
+  const online = !cfg.onDevice && location.protocol === 'https:';
+  const askDevice = (path, o = {}) => fetch(cfg.device.replace(/\/+$/, '') + path, { ...o, ...(online && { targetAddressSpace: 'local' }), signal: AbortSignal.timeout(online && !connected ? 60000 : 3000) });
+
   /** Asks the ESP32 for every reading since the last one, about ten times a second. */
   async function poll(id) {
     let wait = 90;
     try {
-      const r = await fetch(`${cfg.device.replace(/\/+$/, '')}/data?since=${lastRow}`, { cache: 'no-store', signal: AbortSignal.timeout(3000) });
+      const r = await askDevice(`/data?since=${lastRow}`, { cache: 'no-store' });
       if (!r.ok) throw new Error(String(r.status));
       const d = await r.json(); if (id !== run) return;
       const fresh = boot !== d.boot, before = fresh ? d.steps : Math.min(device.steps, d.steps);
@@ -164,7 +168,7 @@
     } catch {
       if (id !== run) return;
       wait = 1000;
-      if (++fails >= 2) { connected = false; fail(['The ESP32 is not answering. Check that it is switched on and that you are on the Wi-Fi network “genu lead ai”. Trying again…'], 'link'); fail(null, 'sensors'); }
+      if (++fails >= 2) { connected = false; fail(['The ESP32 is not answering. Check that it is switched on and that you are on the Wi-Fi network “genu lead ai”. Trying again…', ...(online ? ['If the browser asks to access devices on your local network, press Allow. If it never asks, open http://192.168.4.1 instead.'] : [])], 'link'); fail(null, 'sensors'); }
     }
     setStatus();
     poller = setTimeout(() => poll(id), wait);
@@ -193,7 +197,7 @@
     const c = e.target.closest('[data-cmd]')?.dataset.cmd; if (!c) return;
     const say = m => { $('#cmdNote').textContent = m; };
     try {
-      const r = await fetch(`${cfg.device.replace(/\/+$/, '')}/command?do=${c}`, { method: 'POST', signal: AbortSignal.timeout(3000) }); if (!r.ok) throw 0;
+      const r = await askDevice(`/command?do=${c}`, { method: 'POST' }); if (!r.ok) throw 0;
       say({ t: 'Pressure set to 0. Put the foot down again.', z: 'Knee angle set to 0.', r: 'Step count restarted.' }[c]);
     } catch { say('The ESP32 did not answer. Try again.'); }
   };
@@ -318,8 +322,6 @@
   $('#cfg').onsubmit = e => {
     e.preventDefault();
     let address = $('#cDev').value.trim(); if (address && !/^https?:\/\//.test(address)) address = 'http://' + address;
-    // Browsers do not let a secure (https) page talk to a plain http device.
-    if (!cfg.onDevice && location.protocol === 'https:') return cErr('This copy of the page cannot reach the ESP32. Join the Wi-Fi network “genu lead ai”, then open http://192.168.4.1 instead.');
     saveMinutes(); cfg.name = $('#cName').value.trim(); store.set('name', cfg.name);
     if (!cfg.onDevice) { cfg.device = address; store.set('device', address); }
     demo = false; store.set('demo', false); dlg.close(); start();

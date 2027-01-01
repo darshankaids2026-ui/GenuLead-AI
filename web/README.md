@@ -30,6 +30,11 @@ The page asks `/data?since=N` about ten times a second and gets every reading af
 
 History is one summary a minute, kept in the browser for 8 days. Nothing is recorded while the page is closed.
 
+## Online copy
+
+`.github/workflows/web-pages.yml` puts this folder on GitHub Pages after every change on `main`.
+One-time setup: repository Settings, Pages, Source: GitHub Actions. It opens with demo data.
+
 ## Gemma AI
 
 Insights can ask Google's online Gemma (`gemma-4-26b-a4b-it`, set in `config.js`). It gets the page's totals, the
@@ -55,6 +60,7 @@ improve Google's products and read by reviewers, so do not send other people's d
 
 - Tested with the sketch running on a PC with made-up sensor signals, and compiled for the ESP32.
   Not yet run on the real device, and not yet tried with a real Gemma key.
-- A page opened over https cannot talk to the ESP32. Use `http://192.168.4.1`.
+- The online copy can read the ESP32 only in browsers that ask for local network access (Chrome does), on a device
+  that is on the ESP32's Wi-Fi or hotspot. Elsewhere use `http://192.168.4.1`. It never shows live data to people far away.
 - Anyone who knows the Wi-Fi password can see the readings. Change `WIFI_PASSWORD` for real use.
 - The sketch fills 87% (ESP32 core 3.3.13) to 91% (core 4.0.0) of the default app space. Large additions need another partition scheme.
