@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Genu Lead AI</title>
+<meta name="claude:search" content="Project site and dashboard for Genu Lead AI, a student-built wearable that screens knee motion and foot pressure. Rounded beige panels on a black frame, with tilted cards, a walking leg to scrub, feature sections, hardware status and simulated results, then a dashboard with home, live, history and insights.">
+<meta name="description" content="Genu Lead AI is a student-built wearable that shows how your knee bends and how your foot loads as you walk.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ========== PROJECT PAGE ========== -->
+<div id="site">
+  <header class="top"><a class="name" href="#top">Genu Lead AI</a>
+    <nav aria-label="Page sections"><a href="#sense">Sense</a><a href="#watch">Watch</a><a href="#analyse">Analyse</a><a href="#advise">Advise</a><a href="#hardware">Prototype</a><a href="#results">Results</a><a href="#team">Team</a></nav>
+    <a class="go" href="#home">Open dashboard</a></header>
+
+  <main class="stack">
+  <section class="hero" id="top">
+    <div class="art" aria-hidden="true">
+      <div class="a1"><span class="soft">Foot pressure</span><h2>Heel · Ball · Toe</h2><div id="artBars"></div></div>
+      <div class="a2"><div class="num" id="artKnee">58°</div><span class="soft sm">knee angle</span><svg viewBox="0 0 60 50" width="56" style="margin:10px 0 0 40px"><g fill="none" stroke="#1D1C1A" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8 32 24"/><path id="artShin" d="M32 24 20 42 40 44"/></g><circle cx="32" cy="24" r="4" fill="#FBF8F2"/></svg></div>
+      <div class="a3"><div style="text-align:right"><div class="num">62°</div><span class="soft sm">range of motion</span></div><svg viewBox="0 0 400 130"><path d="M0 60C70 40 110 110 200 105S320 40 390 10V130H0Z" fill="#E4D8C3" opacity=".6"/><path class="line" pathLength="1" d="M0 60C70 40 110 110 200 105S320 40 390 10" fill="none" stroke="#1D1C1A" stroke-width="3"/><circle cx="390" cy="10" r="7"/></svg></div>
+    </div>
+    <div class="say"><h1>Supporting your journey to healthier knees</h1>
+      <p>See foot pressure and knee motion from your Genu Lead AI wearable, and get gentle, practical tips. A screening aid, not a diagnosis.</p>
+      <a class="btn" href="#home">Get started <svg viewBox="0 0 24 24" width="20" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a></div>
+  </section>
+
+  <section class="p deep step-in tilt" id="sense">
+    <div class="top2">
+      <div><h2>Every step, measured</h2><p class="lead">Two motion sensors and a pressure insole follow one leg through the whole stride.</p>
+        <ul class="facts"><li><strong>Foot pressure</strong><p>Three sensors under the foot: heel, ball and toe.</p></li><li><strong>Knee bend</strong><p>One motion sensor on the thigh, one on the shin.</p></li><li><strong>100 readings a second</strong><p>The ESP32 checks every sensor at start-up, then sends 50 readings a second over its own Wi-Fi.</p></li></ul></div>
+      <svg id="leg" viewBox="0 0 560 600" role="img" aria-label="Side view of a walking leg wearing the sensors"></svg>
+    </div>
+    <div class="strip"><div class="strip-head"><button id="play" type="button">Pause</button><p id="phase"></p><p class="sm">Simulated stride. Drag across it to move the leg.</p></div>
+      <div class="trace"><svg id="trace" aria-hidden="true"></svg><input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Position in the stride"></div></div>
+  </section>
+
+  <section class="trio" id="watch">
+    <div class="p tilt"><h2>Watch it live</h2><p class="lead">The dashboard follows the wearable as you walk.</p>
+      <ul class="facts"><li><strong>Pressure footprint</strong><p>Each zone darkens as it takes load.</p></li><li><strong>Moving leg</strong><p>The drawing bends with your knee.</p></li><li><strong>Device status</strong><p>You always see whether the wearable is online.</p></li></ul></div>
+    <div class="p deep tilt"><span class="soft">Foot pressure</span><svg class="foot-big" id="siteFoot" viewBox="0 0 120 222" aria-hidden="true"><defs><radialGradient id="g1"><stop offset="0" stop-color="#1D1C1A" stop-opacity=".8"/><stop offset="1" stop-color="#1D1C1A" stop-opacity="0"/></radialGradient><clipPath id="c1"><path id="f1" d="M58 24C90 22 104 48 100 78 97 102 88 118 90 150 92 186 84 212 62 212S32 190 34 158C36 124 18 104 18 72 18 44 30 26 58 24Z"/></clipPath></defs><g fill="#FBF8F2"><circle cx="38" cy="15" r="12"/><circle cx="58" cy="10" r="9"/><circle cx="74" cy="11" r="8"/><circle cx="88" cy="15" r="7"/><circle cx="99" cy="21" r="6"/><use href="#f1" stroke="#D6C9B2"/></g><g clip-path="url(#c1)" fill="url(#g1)"><circle data-z="toe" cx="42" cy="38" r="26"/><circle data-z="ball" cx="60" cy="74" r="40"/><circle data-z="heel" cx="62" cy="184" r="32"/></g></svg></div>
+    <div class="p card_ tilt"><div class="row"><span class="soft">Knee angle</span><span class="pill"><i></i>Demo stream</span></div><p class="num" id="siteKnee"></p><svg id="siteLine" viewBox="0 0 400 240" preserveAspectRatio="none" style="width:100%;height:min(34vh,250px);margin-top:20px" aria-hidden="true"></svg><p class="soft sm" style="margin-top:10px">The last 60 seconds stay on screen, for knee angle and pressure.</p></div>
+  </section>
+
+  <section class="duo wl" id="analyse">
+    <div class="p tilt"><h2>Seven checks on every walk</h2><p class="lead">Simple rules look for patterns worth watching. They describe the walk and never name a condition.</p><ul class="checks"><li style="--i:0"><svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="15"/><path d="m9 15.500 4.200 4.200L21.500 11"/></svg><div><strong>Heel-heavy loading</strong><p>More than 60% of pressure on the heel</p></div></li><li style="--i:1"><svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="15"/><path d="m9 15.500 4.200 4.200L21.500 11"/></svg><div><strong>Toe-heavy loading</strong><p>More than 40% of pressure on the toes</p></div></li><li style="--i:2"><svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="15"/><path d="m9 15.500 4.200 4.200L21.500 11"/></svg><div><strong>High peak pressure</strong><p>Any sensor at the top of its range</p></div></li><li style="--i:3"><svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="15"/><path d="m9 15.500 4.200 4.200L21.500 11"/></svg><div><strong>Limited knee bend</strong><p>Less than 30° of movement while walking</p></div></li><li style="--i:4"><svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="15"/><path d="m9 15.500 4.200 4.200L21.500 11"/></svg><div><strong>Stiff landing</strong><p>Less than 5° of bend after the heel lands</p></div></li><li style="--i:5"><svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="15"/><path d="m9 15.500 4.200 4.200L21.500 11"/></svg><div><strong>Side-to-side wobble</strong><p>Shin turning sideways at 30° a second or more</p></div></li><li style="--i:6"><svg viewBox="0 0 30 30" aria-hidden="true"><circle cx="15" cy="15" r="15"/><path d="m9 15.500 4.200 4.200L21.500 11"/></svg><div><strong>Hard impacts</strong><p>Three or more jolts of 3 g at the shin</p></div></li></ul></div>
+    <div class="p deep tilt"><h2>Then see the trend</h2><p class="lead">Look back over an hour, a day or a week, and pick any day from the calendar.</p>
+      <div class="mini"><div class="row"><span class="soft">Steps this week</span><span class="soft sm">Sample</span></div><div class="steps" aria-hidden="true"><div style="height:62%;--i:0"></div><div style="height:71%;--i:1"></div><div style="height:50%;--i:2"></div><div style="height:47%;--i:3"></div><div style="height:68%;--i:4"></div><div style="height:91%;--i:5"></div><div style="height:100%;--i:6" class=today></div></div><div class="days" aria-hidden="true"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span class=today>Sun</span></div></div>
+      <div class="mini"><div class="row"><span class="soft">Knee range of motion</span><span class="num">62°</span></div><svg viewBox="0 0 400 100" style="margin-top:10px" aria-hidden="true"><path class="line on-view" pathLength="1" d="M4 78C60 70 80 40 130 48S210 78 260 50 340 30 396 12" fill="none" stroke="#1D1C1A" stroke-width="3"/></svg></div>
+      <div class="tags"><span class="pill">Steps</span><span class="pill">Cadence</span><span class="pill">Walking time</span><span class="pill">Peak pressure</span><span class="pill">Saved in your browser</span></div></div>
+  </section>
+
+  <section class="p card_ tilt" id="advise"><div class="top2 duo wr" style="gap:40px">
+    <div><h2>Advice in plain words</h2><p class="lead">Ask once, and get a short summary and a few things to try.</p>
+      <ul class="facts"><li><strong>Works without internet</strong><p>Built-in tips follow from the seven checks, right on your device.</p></li><li><strong>Gemma AI with internet</strong><p>Gemma reads the totals and a few seconds of raw sensor data. It is told not to diagnose or suggest medicine.</p></li><li><strong>When to get help</strong><p>Each answer says when to see a physiotherapist or doctor.</p></li></ul></div>
+    <div class="advice-art" role="img" aria-label="Example of an advice card"><div class="mini ask">Get advice</div><div class="mini ans"><h3>Sample advice</h3><p style="margin-top:8px">The readings look steady, with no patterns flagged.</p><div class="tip" style="--i:0"><b>1</b><div><strong>Strengthen the thigh</strong><p class="soft sm">Try gentle straight-leg raises, as long as they feel comfortable.</p></div></div><div class="tip" style="--i:1"><b>2</b><div><strong>Walk little and often</strong><p class="soft sm">Short, even walks on flat ground are a good start.</p></div></div></div></div>
+  </div></section>
+
+  <section class="flow" id="how"><h2>From a footstep to advice</h2><ol>
+    <li style="--i:0"><span class="ico" data-i="walk"></span><h3>Sensors</h3><p>Pressure and motion, read 100 times a second.</p></li>
+    <li style="--i:1"><span class="ico" data-i="chip"></span><h3>ESP32</h3><p>Cleans the readings, works out the knee angle and counts steps.</p></li>
+    <li style="--i:2"><span class="ico" data-i="wifi"></span><h3>Wi-Fi</h3><p>The ESP32 makes its own network. No router, no internet.</p></li>
+    <li style="--i:3"><span class="ico" data-i="trend"></span><h3>Analysis</h3><p>Finds the steps, then runs the seven checks.</p></li>
+    <li style="--i:4"><span class="ico" data-i="chat"></span><h3>Advice</h3><p>Explains the result in plain words.</p></li></ol></section>
+
+  <section class="p tilt" id="hardware"><h2>The prototype</h2><p class="lead">Where each sensor on our test build stands today.</p>
+    <dl class="status"><div><dt>Shin motion sensor</dt><dd>Working</dd></div><div><dt>Pressure sensors</dt><dd>Working. The heel reads high with no load.</dd></div><div><dt>Thigh motion sensor</dt><dd>Not responding yet. The knee angle needs both motion sensors.</dd></div></dl></section>
+
+  <section class="duo wr" id="results">
+    <div class="p deep tilt"><h2>Two walks, two scores</h2><p class="lead">Average gait score out of 100, over 30 simulated walks of each kind with both motion sensors working.</p><div class="rings" style="margin-top:34px"><figure><svg viewBox="0 0 200 200" role="img" aria-label="Normal walk: 96 out of 100"><circle cx="100" cy="100" r="84" fill="none" stroke="#F6F1E8" stroke-width="20"/><circle class="ring" cx="100" cy="100" r="84" fill="none" stroke="#1D1C1A" stroke-width="20" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0.04" transform="rotate(-90 100 100)"/><text x="100" y="118">96</text></svg><figcaption>Normal walk</figcaption></figure><figure><svg viewBox="0 0 200 200" role="img" aria-label="Stiff-knee walk: 49 out of 100"><circle cx="100" cy="100" r="84" fill="none" stroke="#F6F1E8" stroke-width="20"/><circle class="ring" cx="100" cy="100" r="84" fill="none" stroke="#1D1C1A" stroke-width="20" pathLength="1" stroke-dasharray="1" stroke-dashoffset="0.51" transform="rotate(-90 100 100)"/><text x="100" y="118">49</text></svg><figcaption>Stiff-knee walk</figcaption></figure></div></div>
+    <div class="p tilt"><h2>Tests for a closer look</h2><p class="lead">These tools are in the research version of our Android app.</p>
+      <ul class="facts"><li><strong>Guided tests</strong><p>Chair stand, Timed Up-and-Go, knee range and single-leg balance, timed by the sensors.</p></li><li><strong>Clinician view</strong><p>Reference ranges, gait-cycle curves and one session against another.</p></li><li><strong>Calibration</strong><p>Four short poses set the zero points and body-weight reference.</p></li><li><strong>Export</strong><p>A PDF report, or CSV data for your own analysis.</p></li></ul></div>
+  </section>
+
+  <section class="p tilt"><h2>What we have not shown yet</h2><ul class="limits"><li>It has not been tested on people, so we claim no accuracy for real walking.</li><li>With only the shin sensor, every normal simulated walk was wrongly flagged as stiff. So the dashboard shows a knee angle only when both motion sensors answer.</li><li>Losing 5% of data batches caused a false uneven-timing flag in 28 of 30 normal walks.</li></ul></section>
+
+  <section class="duo" id="team">
+    <div class="p deep tilt"><h2>Made by</h2><ul class="names"><li>S Dharshan</li><li>Darshan K</li><li>Vishal Raj P</li><li>Hari Prakash</li></ul><p class="lead">Guided by Manisha M. A Design Thinking project, Department of Artificial Intelligence and Data Science, Chennai Institute of Technology, 2026 to 2027.</p></div>
+    <div class="p end tilt"><h2>See a walk for yourself</h2><p class="lead">The demo runs without the wearable. Switch between a normal and a stiff-knee walk and watch what changes.</p><a class="btn" href="#home">Open dashboard <svg viewBox="0 0 24 24" width="20" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a></div>
+  </section>
+  </main>
+  <footer class="foot"><p>A student screening prototype, not a medical device. If your knee hurts, swells, locks or gives way, see a physiotherapist or doctor.</p><a href="https://github.com/darshankaids2026-ui/genulead-ai">Code on GitHub</a></footer>
+</div>
+
+<!-- ========== DASHBOARD ========== -->
+<div id="app" hidden>
+<main class="board">
+  <div class="bar1"><div class="who"><a class="avatar" id="initial" href="#top" aria-label="Back to the project page" title="Back to the project page"></a><strong id="hello"></strong></div>
+    <div class="seg" id="walk" role="group" aria-label="Demo walk"><button type="button" data-v="normal">Normal walk</button><button type="button" data-v="stiff">Stiff-knee walk</button></div>
+    <button class="pill deep" id="setup" type="button">Connect ESP32</button><span class="pill" id="pill" role="status"><i></i><span id="status"></span></span></div>
+  <div class="alert" id="error" role="alert" hidden></div>
+
+  <section class="view" id="v-home">
+    <div class="head"><h1>A quick look<br>at your knee health</h1><p class="soft sm" data-demo>Demo data, not a real person</p></div>
+    <div class="grid">
+      <div class="card"><div class="row" style="justify-content:flex-start"><span class="ico" data-i="walk"></span><span class="soft">Foot pressure</span></div><div id="homeBars"></div><p class="soft sm" style="margin-top:14px">0 to 30,000</p></div>
+      <div class="card deep"><div class="row"><span class="ico" data-i="body"></span><span class="num" data-knee></span></div><div class="soft" style="margin-top:10px">Knee angle</div><div class="soft sm" data-knee-note></div><svg id="spark" viewBox="0 0 200 100" preserveAspectRatio="none" style="width:100%;height:96px;margin-top:10px" aria-hidden="true"></svg></div>
+      <div class="card wide"><div class="row"><div class="row"><span class="ico" data-i="step"></span><span class="soft">Steps today (est.)</span></div><span class="num" id="stepsNow"></span></div><div class="steps" id="steps"></div><div class="days" id="stepDays"></div><p class="soft sm" id="stepsNote" style="margin-top:10px"></p></div>
+      <div class="card deep wide full"><div class="row"><div class="row"><span class="ico" data-i="trend"></span><span class="soft">Knee range of motion, last 7 days</span></div><span class="num" id="rom"></span></div><div class="chart" id="romChart" style="margin-top:12px"></div></div>
+    </div></section>
+
+  <section class="view" id="v-live">
+    <div class="head"><h1>Live</h1><p class="soft sm" data-demo>Demo stream, not a real person</p></div>
+    <div class="grid">
+      <div class="card"><span class="soft">Foot pressure</span><svg class="footfig" id="foot" viewBox="0 0 120 222" role="img" aria-label="Foot pressure map"><defs><radialGradient id="g2"><stop offset="0" stop-color="#1D1C1A" stop-opacity=".8"/><stop offset="1" stop-color="#1D1C1A" stop-opacity="0"/></radialGradient><clipPath id="c2"><path id="f2" d="M58 24C90 22 104 48 100 78 97 102 88 118 90 150 92 186 84 212 62 212S32 190 34 158C36 124 18 104 18 72 18 44 30 26 58 24Z"/></clipPath></defs><g fill="#FBF8F2"><circle cx="38" cy="15" r="12"/><circle cx="58" cy="10" r="9"/><circle cx="74" cy="11" r="8"/><circle cx="88" cy="15" r="7"/><circle cx="99" cy="21" r="6"/><use href="#f2" stroke="#D6C9B2"/></g><g clip-path="url(#c2)" fill="url(#g2)"><circle data-z="toe" cx="42" cy="38" r="26"/><circle data-z="ball" cx="60" cy="74" r="40"/><circle data-z="heel" cx="62" cy="184" r="32"/></g></svg><div id="liveVals"></div></div>
+      <div class="card deep"><span class="soft">Knee angle</span><div class="num" data-knee style="margin-top:6px"></div><span class="soft sm" data-knee-note></span>
+        <svg class="legfig" viewBox="0 0 120 200" role="img" aria-label="Leg position"><path d="M60 14V96" stroke="#1D1C1A" stroke-width="13" stroke-linecap="round"/><g id="shin"><path d="M60 96V172" stroke="#3B3833" stroke-width="13" stroke-linecap="round"/><path d="M60 174H88" stroke="#1D1C1A" stroke-width="10" stroke-linecap="round"/></g><circle cx="60" cy="96" r="7" fill="#1D1C1A" stroke="#FBF8F2" stroke-width="4"/></svg></div>
+      <div class="card wide"><h2>Motion sensors</h2><p class="soft sm" id="imuNote" style="margin-top:6px"></p><table><thead><tr><th>Axis</th><th>Thigh</th><th>Shin</th></tr></thead><tbody id="imu"></tbody></table></div>
+      <div class="card deep wide" id="now"><div class="row"><h2>Walking now</h2><span class="pill" id="phase_"></span></div><div class="stats four" id="stepStats"></div></div>
+      <div class="card wide" id="controls"><h2>Set up the sensors</h2><div class="cmds"><button class="btn" type="button" data-cmd="t">Set pressure to 0</button><button class="btn" type="button" data-cmd="z">Set knee to 0</button><button class="btn" type="button" data-cmd="r">Restart steps</button></div><p class="soft sm" id="cmdNote" role="status">Lift the foot before setting pressure to 0. Stand straight and still before setting the knee to 0.</p></div>
+      <div class="card wide"><h2>Knee angle, last 60 seconds</h2><div class="chart" id="liveKnee" style="margin-top:12px"></div></div>
+      <div class="card deep wide"><h2>Highest pressure, last 60 seconds</h2><div class="chart" id="livePress" style="margin-top:12px"></div></div>
+    </div></section>
+
+  <section class="view" id="v-history">
+    <div class="card deep"><div class="row"><h1 id="dateTitle" style="font-size:32px"></h1><button id="today" type="button" style="font-weight:600;padding:10px">Latest</button></div><div class="week" id="week"></div></div>
+    <div class="seg" id="range" role="group" aria-label="Time range"><button type="button" data-v="1h">1h</button><button type="button" data-v="24h">24h</button><button type="button" data-v="7d">7d</button></div>
+    <p class="soft sm" id="histNote" style="margin:0 4px 14px"></p>
+    <div class="two"><div class="card"><h2>Foot pressure</h2><p class="soft sm" style="margin:6px 0 12px">Average of the three sensors and the highest single value, 0 to 30,000</p><div class="chart" id="pChart"></div><div class="key"><span><i style="background:var(--ink)"></i>Average</span><span><i style="background:var(--peak)"></i>Peak</span></div></div>
+    <div class="card deep"><h2>Knee angle</h2><p class="soft sm" style="margin:6px 0 12px">Average and deepest bend, in degrees</p><div class="chart" id="kChart"></div><div class="key"><span><i style="background:var(--ink)"></i>Average</span><span><i style="background:var(--peak)"></i>Deepest</span></div></div></div></section>
+
+  <section class="view" id="v-insights">
+    <div class="head"><h1>Insights</h1><p class="soft">Screening patterns from your sensors, plus tips.</p></div>
+    <div class="two"><div>
+      <div class="seg" id="window" role="group" aria-label="Time window" style="margin-top:0"><button type="button" data-v="5">5 min</button><button type="button" data-v="15">15 min</button></div>
+      <div class="card deep"><div class="row"><h2>Summary</h2><span class="pill" id="overall" aria-live="polite"></span></div><p class="soft sm" id="sumNote" style="margin-top:6px"></p><div class="stats" id="stats"></div><p class="soft sm" id="kneeSkip" style="margin-top:14px" hidden>Knee checks were skipped. They need both motion sensors.</p></div>
+      <div class="sec"><h2>Patterns</h2><strong id="count"></strong></div><div id="flags"></div>
+    </div><div>
+      <div class="sec" style="margin-top:12px"><h2>Advice</h2></div>
+      <button class="btn" id="ask" type="button">Get advice</button><p class="soft sm" id="askNote" style="text-align:center;margin:10px 0 0"></p><button class="link" id="aiSet" type="button" style="display:block;margin:0 auto 8px"></button><div id="advice" aria-live="polite"></div>
+    </div></div></section>
+  <p class="soft sm foothint">Screening aid, not a medical device. <a href="#top">Back to the project page</a></p>
+</main>
+<nav class="rail" aria-label="Dashboard"><span class="spot" id="spot"></span><a href="#home" data-tab="home" aria-label="Home" title="Home" data-i="home"></a><a href="#live" data-tab="live" aria-label="Live" title="Live" data-i="live"></a><a href="#history" data-tab="history" aria-label="History" title="History" data-i="cal"></a><a href="#insights" data-tab="insights" aria-label="Insights" title="Insights" data-i="trend"></a></nav>
+
+<dialog id="dlg" aria-labelledby="dlgT"><form id="cfg">
+  <h2 id="dlgT" style="font-size:28px">Connect the ESP32</h2>
+  <ol class="how"><li>Switch on the wearable.</li><li>Join the Wi-Fi network <strong>genu lead ai</strong> with the password <strong>genulead</strong>.</li><li>Open <strong>http://192.168.4.1</strong> in the browser, or press Connect here.</li></ol>
+  <label for="cName">Your name</label><input id="cName" autocomplete="given-name" required>
+  <label for="cDev">ESP32 address</label><input id="cDev" placeholder="http://192.168.4.1">
+  <p class="alert" id="cErr" role="alert" hidden></p><button class="btn" type="submit">Connect</button><div class="row"><button class="link" type="button" id="useDemo">Use demo data</button><button class="link" type="button" id="cancel">Cancel</button></div>
+</form></dialog>
+<dialog id="aiDlg" aria-labelledby="aiT"><form id="aiForm">
+  <h2 id="aiT" style="font-size:28px">Connect Gemma AI</h2>
+  <p style="margin-top:12px">Gemma is Google’s AI model. Make a key at <strong>aistudio.google.com/apikey</strong> and paste it here.</p>
+  <label for="aKey">Google AI key</label><input id="aKey" type="password" autocomplete="off" spellcheck="false" required>
+  <p class="soft sm" style="margin-top:12px">The key stays in this browser. With a free key, Google may use what is sent to improve its products and people may review it, so do not use it for patients or anyone who has not agreed. Google’s terms ask for age 18 or over.</p>
+  <button class="btn" type="submit">Save key</button><div class="row"><button class="link" type="button" id="aRemove">Remove key</button><button class="link" type="button" id="aCancel">Cancel</button></div>
+</form></dialog>
+</div>
+
+<script src="config.js"></script>
+<script src="gait.js"></script>
+<script src="ai.js"></script>
+<script src="showcase.js"></script>
+<script src="dashboard.js"></script>
+</body>
+</html>
