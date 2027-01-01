@@ -12,7 +12,7 @@ OUT = WEB.parent / 'firmware/genu_lead_wifi/web_files.h'
 TYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.jpg': 'image/jpeg'}
 PHOTO_HEIGHT = 620   # the ESP32 has little storage, so photos go in smaller and in grey
 
-files = ['index.html', 'style.css', 'config.js', 'gait.js', 'showcase.js', 'dashboard.js']
+files = ['index.html', 'style.css', 'config.js', 'gait.js', 'ai.js', 'showcase.js', 'dashboard.js']
 files += sorted(f'fonts/{p.name}' for p in (WEB / 'fonts').glob('*.woff2')) + sorted(f'img/{p.name}' for p in (WEB / 'img').glob('*.jpg'))
 
 arrays, table, total = [], [], 0

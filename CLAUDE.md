@@ -8,7 +8,7 @@ It is NOT a medical device: no diagnosis wording anywhere in code, UI or AI outp
 | Folder | What it is |
 |---|---|
 | `backend/` | FastAPI backend (deployed on Render as `osteocare-api`, repo github.com/HariPrakashCIT/OA). **Live code is in `backend/app/`**. The root-level `.py` / `.ino` files in `backend/` are older duplicate uploads – don't edit them. |
-| `web/` | **Project web page + dashboard** (plain HTML/CSS/JS, no build; see `web/README.md`). Served by the ESP32 itself; reads it directly over Wi-Fi, no Supabase. After any change run `python3 web/tools/build_esp32.py`. `web/gait.js` started as a port of `app/lib/analysis/gait.dart`; differences are listed in the README. |
+| `web/` | **Project web page + dashboard** (plain HTML/CSS/JS, no build; see `web/README.md`). Served by the ESP32 itself; reads it directly over Wi-Fi, no Supabase. Insights can call Google's Gemma (`web/ai.js`, key typed in the page). After any change run `python3 web/tools/build_esp32.py`. `web/gait.js` started as a port of `app/lib/analysis/gait.dart`; differences are listed in the README. |
 | `firmware/genu_lead_wifi/` | **Current ESP32 sketch (2027-01-01)**: own Wi-Fi network, serves the dashboard and live data at http://192.168.4.1. No multiplexer needed. `web_files.h` is generated. |
 | `firmware/knee_tracker/` | Earlier ESP32 sketch, Supabase/backend upload (Arduino IDE): 3 FSRs + 2 MPU6050 via TCA9548A + Wi-Fi upload. |
 | `app/` | **Flutter Android app "OsteoCare AI"** (2026-11-28, see `app/README.md`). Reads `sensor_readings` (Realtime) + `readings_buckets` RPC + `ai-recommend` default schema. Beige/black theme, Riverpod + go_router + fl_chart. Keys only via `--dart-define` (publishable key). Demo-data switch in Profile. |

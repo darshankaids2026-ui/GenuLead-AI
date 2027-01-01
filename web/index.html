@@ -55,7 +55,7 @@
 
   <section class="p card_ tilt" id="advise"><div class="top2 duo wr" style="gap:40px">
     <div><h2>Advice in plain words</h2><p class="lead">Ask once, and get a short summary and a few things to try.</p>
-      <ul class="facts"><li><strong>Works without internet</strong><p>Built-in tips follow from the seven checks, right on your device.</p></li><li><strong>AI when it is set up</strong><p>It sees totals and averages only, and is told not to diagnose or suggest medicine.</p></li><li><strong>When to get help</strong><p>Each answer says when to see a physiotherapist or doctor.</p></li></ul></div>
+      <ul class="facts"><li><strong>Works without internet</strong><p>Built-in tips follow from the seven checks, right on your device.</p></li><li><strong>Gemma AI with internet</strong><p>Gemma reads the totals and a few seconds of raw sensor data. It is told not to diagnose or suggest medicine.</p></li><li><strong>When to get help</strong><p>Each answer says when to see a physiotherapist or doctor.</p></li></ul></div>
     <div class="advice-art" role="img" aria-label="Example of an advice card"><div class="mini ask">Get advice</div><div class="mini ans"><h3>Sample advice</h3><p style="margin-top:8px">The readings look steady, with no patterns flagged.</p><div class="tip" style="--i:0"><b>1</b><div><strong>Strengthen the thigh</strong><p class="soft sm">Try gentle straight-leg raises, as long as they feel comfortable.</p></div></div><div class="tip" style="--i:1"><b>2</b><div><strong>Walk little and often</strong><p class="soft sm">Short, even walks on flat ground are a good start.</p></div></div></div></div>
   </div></section>
 
@@ -134,7 +134,7 @@
       <div class="sec"><h2>Patterns</h2><strong id="count"></strong></div><div id="flags"></div>
     </div><div>
       <div class="sec" style="margin-top:12px"><h2>Advice</h2></div>
-      <button class="btn" id="ask" type="button">Get advice</button><p class="soft sm" id="askNote" style="text-align:center;margin:10px 0 14px"></p><div id="advice" aria-live="polite"></div>
+      <button class="btn" id="ask" type="button">Get advice</button><p class="soft sm" id="askNote" style="text-align:center;margin:10px 0 0"></p><button class="link" id="aiSet" type="button" style="display:block;margin:0 auto 8px"></button><div id="advice" aria-live="polite"></div>
     </div></div></section>
   <p class="soft sm foothint">Screening aid, not a medical device. <a href="#top">Back to the project page</a></p>
 </main>
@@ -147,10 +147,18 @@
   <label for="cDev">ESP32 address</label><input id="cDev" placeholder="http://192.168.4.1">
   <p class="alert" id="cErr" role="alert" hidden></p><button class="btn" type="submit">Connect</button><div class="row"><button class="link" type="button" id="useDemo">Use demo data</button><button class="link" type="button" id="cancel">Cancel</button></div>
 </form></dialog>
+<dialog id="aiDlg" aria-labelledby="aiT"><form id="aiForm">
+  <h2 id="aiT" style="font-size:28px">Connect Gemma AI</h2>
+  <p style="margin-top:12px">Gemma is Google’s AI model. Make a key at <strong>aistudio.google.com/apikey</strong> and paste it here.</p>
+  <label for="aKey">Google AI key</label><input id="aKey" type="password" autocomplete="off" spellcheck="false" required>
+  <p class="soft sm" style="margin-top:12px">The key stays in this browser. With a free key, Google may use what is sent to improve its products and people may review it, so do not use it for patients or anyone who has not agreed. Google’s terms ask for age 18 or over.</p>
+  <button class="btn" type="submit">Save key</button><div class="row"><button class="link" type="button" id="aRemove">Remove key</button><button class="link" type="button" id="aCancel">Cancel</button></div>
+</form></dialog>
 </div>
 
 <script src="config.js"></script>
 <script src="gait.js"></script>
+<script src="ai.js"></script>
 <script src="showcase.js"></script>
 <script src="dashboard.js"></script>
 </body>

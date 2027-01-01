@@ -65,10 +65,10 @@
     };
     if (!rows.length) return m;
     const strikes = heelStrikes(rows), walking = new Array(rows.length).fill(false);
-    let walkingMs = 0;
+    let walkingMs = 0, strides = 0;
     for (let k = 1; k < strikes.length; k++) {
       const a = strikes[k - 1], b = strikes[k], gap = rows[b].t - rows[a].t;
-      if (gap <= T.walkingGapS * 1000) { walkingMs += gap; walking.fill(true, a, b + 1); }
+      if (gap <= T.walkingGapS * 1000) { walkingMs += gap; strides++; walking.fill(true, a, b + 1); }
     }
     const walk = rows.filter((_, i) => walking[i]), basis = walk.length >= T.minWalkRows ? walk : rows;
     const h = mean(basis.map(r => r.heel ?? 0)), b = mean(basis.map(r => r.ball ?? 0)), t = mean(basis.map(r => r.toe ?? 0));
@@ -78,7 +78,7 @@
     m.walkingMin = walkingMs / 60000;
     m.strikes = strikes.length;
     m.steps = strikes.length * 2;              // the insole is on one foot only
-    if (walkingMs > 0) m.cadence = m.steps / (walkingMs / 60000);
+    if (walkingMs > 0) m.cadence = strides * 2 / (walkingMs / 60000);
     if (hasPressure) {
       if (tot > 0) { m.heelShare = h / tot; m.ballShare = b / tot; m.toeShare = t / tot; }
       m.peak = percentile(rows.map(r => Math.max(0, r.heel ?? 0, r.ball ?? 0, r.toe ?? 0)), 0.99);

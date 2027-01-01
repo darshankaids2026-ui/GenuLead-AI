@@ -4,5 +4,5 @@ window.GENU_CONFIG = {
   name: 'Darshan',
   device: 'http://192.168.4.1',   // the ESP32's address on its own Wi-Fi
   onDevice: false,                // true when the ESP32 itself serves this page
-  ai: { url: '', key: '' },       // optional: address and publishable key of the ai-recommend function. Needs internet.
+  ai: { model: 'gemma-4-26b-a4b-it' },   // Google's Gemma. The key is typed on the Insights page, never here.
 };

@@ -11,6 +11,11 @@
        If it warns that there is no internet, choose to stay connected.
     3. Open  http://192.168.4.1  in the browser.
 
+  ---------------- GEMMA AI (optional, needs internet) ----------------
+    Put a hotspot's name and password in INTERNET_WIFI_NAME below (2.4 GHz).
+    The ESP32 joins it and shares its internet with the dashboard.
+    Then open Insights in the dashboard and add your Google AI key there.
+
   ---------------- FSR WIRING (same for all three) ----------------
     3.3V ---- [ FSR ] ----+---- GPIO pin
                           |
@@ -36,6 +41,7 @@
     z = set knee angle to 0    (stand straight first)
     r = restart the step count
     c = switch between the table and CSV lines (for Excel)
+    w = try to join the internet hotspot again
     The dashboard has buttons for t, z and r.
 */
 
@@ -47,6 +53,11 @@
 // ===================== SETTINGS YOU MAY CHANGE =====================
 const char *WIFI_NAME     = "genu lead ai";
 const char *WIFI_PASSWORD = "genulead"; // 8 characters is the shortest Wi-Fi allows
+
+// Internet for Gemma AI: a phone hotspot or home Wi-Fi. Leave empty for no internet.
+// Do not share or upload this file to GitHub with your own password in it.
+const char *INTERNET_WIFI_NAME     = "";
+const char *INTERNET_WIFI_PASSWORD = "";
 
 const float FSR_RESISTOR     = 10000.0; // fixed resistor in ohms. Use 3333.0
                                         // after making it three 10k in parallel
@@ -146,6 +157,8 @@ uint32_t sampleCount = 0;
 Status   status = {};
 uint32_t bootId = 0;
 portMUX_TYPE dataLock = portMUX_INITIALIZER_UNLOCKED;  // the web server runs on the other core
+volatile int internet = 0;           // 0 not set up, 1 joining, 2 joined, 3 could not join
+unsigned long joinStart = 0;
 volatile char webCommand = 0;        // t, z or r, sent from the dashboard
 unsigned long lastKeep = 0, rateStart = 0;
 int rateReads = 0;
@@ -472,6 +485,34 @@ void printCsv() {
   Serial.printf(",%d,%d\n", (int)phase, stepCount);
 }
 
+// ===================== INTERNET HOTSPOT (only for Gemma AI) =====================
+void joinInternet() {
+  if (!INTERNET_WIFI_NAME[0]) return;
+  Serial.printf("\nJoining \"%s\" for internet...\n", INTERNET_WIFI_NAME);
+  WiFi.begin(INTERNET_WIFI_NAME, INTERNET_WIFI_PASSWORD);
+  internet = 1;
+  joinStart = millis();
+}
+
+// Searching for a hotspot disturbs the ESP32's own Wi-Fi, so it stops after 20 seconds.
+void checkInternet(unsigned long now) {
+  if (internet == 0) return;
+  bool joined = WiFi.status() == WL_CONNECTED;
+  if (internet != 2 && joined) {
+    internet = 2;
+    WiFi.AP.enableNAPT(true);            // pass the dashboard's internet traffic on
+    Serial.printf("\nInternet joined. On that same hotspot the dashboard is also at http://%s\n",
+                  WiFi.localIP().toString().c_str());
+  } else if (internet == 2 && !joined) {
+    WiFi.AP.enableNAPT(false);
+    joinInternet();
+  } else if (internet == 1 && now - joinStart > 20000) {
+    WiFi.STA.disconnect();
+    internet = 3;
+    Serial.println("\nCould not join the hotspot. Check its name and password, then send w.");
+  }
+}
+
 // ===================== COMMANDS (keyboard and dashboard) =====================
 void runCommand(char c) {
   if (c == 't') {
@@ -493,6 +534,7 @@ void runCommand(char c) {
     Serial.println();
     if (csvMode) printCsvHeader();
   }
+  if (c == 'w') joinInternet();
 }
 
 void checkCommands() {
@@ -564,9 +606,9 @@ esp_err_t sendData(httpd_req_t *req) {
 
   snprintf(line, sizeof line,
            "{\"boot\":%lu,\"last\":%lu,\"ms\":%lu,\"max\":%d,\"reads\":%.0f,\"steps\":%d,"
-           "\"rest\":[%.0f,%.0f,%.0f],\"restLimit\":%.0f,\"full\":[%d,%d,%d],\"mux\":%d,",
+           "\"rest\":[%.0f,%.0f,%.0f],\"restLimit\":%.0f,\"full\":[%d,%d,%d],\"mux\":%d,\"net\":%d,",
            (unsigned long)bootId, (unsigned long)last, millis(), FSR_MAX_VALUE, st.readsPerSecond, st.steps,
-           st.restMv[0], st.restMv[1], st.restMv[2], REST_LIMIT_MV, st.full[0], st.full[1], st.full[2], muxFound);
+           st.restMv[0], st.restMv[1], st.restMv[2], REST_LIMIT_MV, st.full[0], st.full[1], st.full[2], muxFound, internet);
   if (httpd_resp_sendstr_chunk(req, line) != ESP_OK) return ESP_FAIL;
 
   if (st.stepMs > 0) {
@@ -633,7 +675,13 @@ esp_err_t sendPage(httpd_req_t *req) {
 
 void startDashboard() {
   bootId = esp_random();
-  WiFi.mode(WIFI_AP);
+  bool wantInternet = INTERNET_WIFI_NAME[0] != 0;
+  WiFi.mode(wantInternet ? WIFI_AP_STA : WIFI_AP);
+  if (wantInternet) {
+    WiFi.setAutoReconnect(false);                    // checkInternet() does this
+    IPAddress self(192, 168, 4, 1);
+    WiFi.softAPConfig(self, self, IPAddress(255, 255, 255, 0), IPAddress(192, 168, 4, 2), IPAddress(8, 8, 8, 8));
+  }
   if (!WiFi.softAP(WIFI_NAME, WIFI_PASSWORD)) {
     Serial.println("Wi-Fi could not start. The password must have at least 8 characters.");
     return;
@@ -683,7 +731,8 @@ void setup() {
   Serial.printf("  Thigh MPU6050: %s\n", startMpu(thigh) ? "OK" : "NOT FOUND");
   Serial.printf("  Shank MPU6050: %s\n", startMpu(shank) ? "OK" : "NOT FOUND");
 
-  startDashboard();                      // before the zero levels are measured, so they
+  startDashboard();
+  joinInternet();                        // before the zero levels are measured, so they
                                          // include any noise the Wi-Fi adds
 
   Serial.println("Calibrating: keep the leg still and the foot OFF the sensors...");
@@ -735,5 +784,6 @@ void loop() {
     else         printTable();
   }
 
+  checkInternet(now);
   checkCommands();
 }

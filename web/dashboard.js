@@ -53,16 +53,15 @@
   function saveMinutes() { if (minutes.length && !demo) store.set('minutes', minutes); savedAt = Date.now(); }
   addEventListener('pagehide', saveMinutes);
 
-  /* ---------- advice: built-in tips, or the AI function when it is set up and reachable ---------- */
-  async function getAdvice(metrics, flags) {
-    const { url, key } = cfg.ai || {};
-    if (demo || !url || !key) return tips(flags);
-    try {
-      const body = JSON.stringify({ window: windowName(), metrics: Gait.metricsForAi(metrics), flags: flags.map(({ code, severity, message, value }) => ({ code, severity, message, value })) });
-      const r = await fetch(url, { method: 'POST', body, headers: { apikey: key, 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(30000) }), a = await r.json();
-      if (r.ok && a?.summary) return a;
-    } catch { /* no internet: use the built-in tips */ }
-    return { ...tips(flags), note: 'The AI could not be reached, so these are the built-in tips.' };
+  /* ---------- advice: Gemma when a key is saved, otherwise built-in tips ---------- */
+  const aiKey = () => store.get('gemmaKey') || '';
+  async function getAdvice({ rows, m, f }) {
+    if (!aiKey()) return tips(f);
+    try { return await Gemma.ask(aiKey(), cfg.ai?.model, { rows, metrics: m, flags: f, window: windowName() }, Gait); }
+    catch (e) { return { ...tips(f), note: `${e.message}${e.offline && !demo ? netHelp() : ''} These are the built-in tips instead.` }; }
+  }
+  function netHelp() {
+    return { 0: ' Put a hotspot name and password in the sketch under INTERNET_WIFI_NAME.', 1: ' The ESP32 is still joining the hotspot.', 2: ' The ESP32 is on the hotspot, so check that the hotspot has data.', 3: ' The ESP32 could not join the hotspot. Check its name and password in the sketch, then restart the ESP32.' }[device?.net] || '';
   }
   const src = () => demo ? demoSource : deviceSource;
 
@@ -248,8 +247,8 @@
   const windowName = () => `last ${win} minutes`;
   function pillOf(t, c = '') { $('#overall').textContent = t; $('#overall').className = `pill ${c}`; }
   async function loadInsights(id) {
-    const mine = ++insRun; press('#window', win); result = null; $('#ask').disabled = true; $('#ask').textContent = 'Get advice'; $('#advice').innerHTML = ''; pillOf('Reading…'); $('#count').textContent = ''; $('#sumNote').textContent = ''; $('#stats').innerHTML = ''; $('#flags').innerHTML = ''; $('#kneeSkip').hidden = true;
-    $('#askNote').textContent = !demo && cfg.ai?.url ? 'Only the numbers on this page are sent to the AI, never raw readings.' : 'Built-in tips based on the patterns found. Not an AI answer.';
+    const mine = ++insRun; press('#window', win); result = null; $('#ask').disabled = true; $('#ask').textContent = aiKey() ? 'Ask Gemma' : 'Get tips'; $('#advice').innerHTML = ''; pillOf('Reading…'); $('#count').textContent = ''; $('#sumNote').textContent = ''; $('#stats').innerHTML = ''; $('#flags').innerHTML = ''; $('#kneeSkip').hidden = true;
+    $('#askNote').textContent = aiKey() ? `Sends this page’s numbers and 8 seconds of raw ${demo ? 'demo ' : ''}readings to Google. Your name is not sent.` : 'Built-in tips for now. Add a key to let Gemma AI read your sensor data.'; $('#aiSet').textContent = aiKey() ? 'Gemma settings' : 'Add Gemma key';
     try {
       const rows = await src().rows(+win); if (id !== run || mine !== insRun) return;
       const m = Gait.computeMetrics(rows), f = Gait.computeFlags(m), o = Gait.overall(m, f); fail(null, 'insights');
@@ -258,7 +257,7 @@
         $('#sumNote').textContent = m.samples ? 'Walk for a few minutes with this page open, then press 5 min again.' : 'No readings yet. Connect the ESP32 and walk for a few minutes.';
         return;
       }
-      result = { m, f }; $('#ask').disabled = false;
+      result = { rows, m, f }; $('#ask').disabled = false;
       pillOf({ good: 'Looking steady', watch: 'Worth watching', attention: 'Needs attention' }[o], o); $('#count').textContent = f.length;
       $('#sumNote').textContent = `${fmt(m.samples)} readings, ${fmt(m.walkingMin, 1)} min of walking`;
       $('#kneeSkip').hidden = m.kneeKnown;
@@ -268,12 +267,12 @@
     } catch (e) { if (id === run && mine === insRun) { pillOf('Not loaded'); fail([e.message], 'insights'); } }
   }
   $('#ask').onclick = async () => {
-    if (!result) return; const id = run, mine = insRun, b = $('#ask'); b.disabled = true; b.textContent = 'Asking…';
+    if (!result) return; const id = run, mine = insRun, b = $('#ask'); b.disabled = true; b.textContent = aiKey() ? 'Gemma is reading your walk…' : 'Asking…';
     let html;
     try {
-      const a = await getAdvice(result.m, result.f), risk = { low: 'Low', watch: 'Watch', attention: 'Attention' }[a.risk_level];
+      const a = await getAdvice(result), risk = { low: 'Low', watch: 'Watch', attention: 'Attention' }[a.risk_level];
       const recs = (Array.isArray(a.recommendations) ? a.recommendations : []).slice(0, 5).map(r => typeof r === 'string' ? { title: r } : r || {});
-      html = `<div class="card deep"><div class="row"><h2>${a.builtIn ? 'Tips for you' : 'What the AI noticed'}</h2><span class="pill ${{ low: 'good', watch: 'watch', attention: 'attention' }[a.risk_level] || ''}">${risk ? `Level: ${risk}` : 'Not rated'}</span></div><p style="margin-top:10px">${esc(a.summary)}</p>${recs.map((r, i) => `<div class="tip"><b>${i + 1}</b><div><strong>${esc(r.title)}</strong><p class="soft sm">${esc(r.detail)}</p></div></div>`).join('')}${a.see_professional ? `<p class="pro">${esc(a.see_professional)}</p>` : ''}<p class="soft sm" style="margin-top:14px">${a.note ? esc(a.note) + ' ' : ''}${a.builtIn ? '' : 'AI can be wrong. '}This is not medical advice.</p></div>`;
+      html = `<div class="card deep"><div class="row"><h2>${a.builtIn ? 'Tips for you' : 'What Gemma noticed'}</h2><span class="pill ${{ low: 'good', watch: 'watch', attention: 'attention' }[a.risk_level] || ''}">${risk ? `Level: ${risk}` : 'Not rated'}</span></div><p style="margin-top:10px">${esc(a.summary)}</p>${(a.insights || []).map(x => `<div class="seen"><strong>${esc(x.title)}</strong><p class="soft sm">${esc(x.detail)}</p></div>`).join('')}${a.insights?.length && recs.length ? '<h3 class="try">Things to try</h3>' : ''}${recs.map((r, i) => `<div class="tip"><b>${i + 1}</b><div><strong>${esc(r.title)}</strong><p class="soft sm">${esc(r.detail)}</p></div></div>`).join('')}${a.see_professional ? `<p class="pro">${esc(a.see_professional)}</p>` : ''}<p class="soft sm" style="margin-top:14px">${a.note ? esc(a.note) + ' ' : ''}${a.builtIn ? '' : 'AI can be wrong. '}This is not medical advice.</p></div>`;
     } catch (e) { html = `<p class="alert">${esc(e.message)}</p>`; }
     if (id !== run || mine !== insRun) return;
     $('#advice').innerHTML = html; b.disabled = false; b.textContent = 'Ask again';
@@ -325,5 +324,11 @@
     if (!cfg.onDevice) { cfg.device = address; store.set('device', address); }
     demo = false; store.set('demo', false); dlg.close(); start();
   };
+  const aiDlg = $('#aiDlg');
+  $('#aiSet').onclick = () => { $('#aKey').value = aiKey(); $('#aRemove').hidden = !aiKey(); aiDlg.showModal(); };
+  $('#aCancel').onclick = () => aiDlg.close();
+  const saveKey = k => { store.set('gemmaKey', k); aiDlg.close(); loadInsights(run); };
+  $('#aRemove').onclick = () => saveKey('');
+  $('#aiForm').onsubmit = e => { e.preventDefault(); saveKey($('#aKey').value.trim()); };
   route();
 })();
